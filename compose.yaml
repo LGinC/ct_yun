@@ -1,0 +1,27 @@
+x-service: &service
+  image: "${CT_YUN_IMAGE:-ghcr.io/lginc/ct_yun:latest}"
+  user: "${CT_YUN_UID:-1000}:${CT_YUN_GID:-1000}"
+  environment:
+    CT_YUN_PASSWORD: ${CT_YUN_PASSWORD:-}
+  volumes:
+    - type: bind
+      source: ./config.yaml
+      target: /app/config.yaml
+      read_only: true
+      bind:
+        create_host_path: false
+    - ./data:/app/data
+    - ./logs:/app/logs
+
+services:
+  ct-yun:
+    <<: *service
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 3m
+  login:
+    <<: *service
+    profiles: [setup]
+    command: ["login"]
+    stdin_open: true
+    tty: true

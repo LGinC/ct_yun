@@ -1,0 +1,142 @@
+use super::*;
+use sha2::{Digest, Sha256};
+
+struct SequentialRandom(u8);
+
+impl RngCore for SequentialRandom {
+    fn next_u32(&mut self) -> u32 {
+        let mut bytes = [0; 4];
+        self.fill_bytes(&mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut bytes = [0; 8];
+        self.fill_bytes(&mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        for byte in bytes {
+            *byte = self.0;
+            self.0 = self.0.wrapping_add(1);
+        }
+    }
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> std::result::Result<(), rand::Error> {
+        self.fill_bytes(bytes);
+        Ok(())
+    }
+}
+impl CryptoRng for SequentialRandom {}
+
+#[test]
+fn redq_matches_reference_vector() {
+    let mut challenge = vec![0; 182];
+    challenge[..4].copy_from_slice(b"REDQ");
+    challenge[49..177].fill(0xff);
+    challenge[176] = 0xc5;
+    challenge[179..182].copy_from_slice(&[1, 0, 1]);
+    let response = redq_response(&challenge, &mut SequentialRandom(0)).unwrap();
+    assert_eq!(
+        hex::encode(Sha256::digest(response)),
+        "5c68887672231fb4675559a9dda74e74d3d08108ee9562b0895cf99127aaff69"
+    );
+    assert!(redq_response(b"REDQ", &mut SequentialRandom(0)).is_err());
+}
+
+#[test]
+fn messages_have_reference_layout() {
+    let user = frame(118, b"abc", true).unwrap();
+    assert_eq!(
+        user,
+        [
+            118, 0, 11, 0, 0, 0, 3, 0, 0, 0, 8, 0, 0, 0, b'a', b'b', b'c'
+        ]
+    );
+    let packet = login(7, "token", "device", "account").unwrap();
+    assert_eq!(&packet[..10], &[112, 0, 60, 0, 0, 0, 7, 0, 0, 0]);
+    assert_eq!(&packet[10..18], &[6, 0, 0, 0, 36, 0, 0, 0]);
+    assert!(login(7, "bad\0token", "device", "account").is_err());
+}
+
+#[test]
+fn invalid_endpoint_and_formal_credentials_are_rejected() {
+    let mut info = json!({"desktopId": 7, "host": "server", "port": "443", "clinkLvsOutHost": "127.0.0.1:443"});
+    assert!(Connection::parse(&info, false, "device").is_ok());
+    assert!(Connection::parse(&info, true, "device").is_err());
+    info["clinkLvsOutHost"] = json!("attacker@127.0.0.1");
+    assert!(Connection::parse(&info, false, "device").is_err());
+}
+
+#[test]
+fn formal_session_exchanges_login_and_heartbeat() {
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let handshake = socket.read().unwrap().into_text().unwrap();
+        let handshake: Value = serde_json::from_str(&handshake).unwrap();
+        assert_eq!(handshake["servername"], "server:443");
+        assert!(socket.read().unwrap().into_data().starts_with(b"REDQ"));
+        let mut challenge = vec![0; 182];
+        challenge[..4].copy_from_slice(b"REDQ");
+        challenge[49..177].fill(0xff);
+        challenge[176] = 0xc5;
+        challenge[179..182].copy_from_slice(&[1, 0, 1]);
+        socket.send(Message::Binary(challenge.into())).unwrap();
+        assert_eq!(socket.read().unwrap().into_data().len(), 132);
+        socket
+            .send(Message::Binary(frame(103, &[], false).unwrap().into()))
+            .unwrap();
+        assert_eq!(
+            &socket.read().unwrap().into_data()[..2],
+            &118u16.to_le_bytes()
+        );
+        assert_eq!(
+            &socket.read().unwrap().into_data()[..2],
+            &112u16.to_le_bytes()
+        );
+        socket
+            .send(Message::Binary(
+                frame(136, &0u32.to_le_bytes(), false).unwrap().into(),
+            ))
+            .unwrap();
+        for kind in [113u16, 104, 116, 7] {
+            assert_eq!(
+                &socket.read().unwrap().into_data()[..2],
+                &kind.to_le_bytes()
+            );
+        }
+        assert!(matches!(socket.read(), Ok(Message::Close(_))));
+    });
+    let stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let (mut socket, _) = tungstenite::client("ws://localhost/", stream).unwrap();
+    let value = json!({"desktopId": 7, "host": "server", "port": "443", "clinkLvsOutHost": address.to_string(), "token": "token", "tenantMemberAccount": "account"});
+    let info = Connection::parse(&value, true, "device").unwrap();
+    let online = Arc::new(AtomicBool::new(false));
+    let flag = online.clone();
+    run(
+        &mut socket,
+        &info,
+        (123, "user", "device"),
+        true,
+        Duration::from_millis(5700),
+        move || flag.store(true, Ordering::SeqCst),
+    )
+    .unwrap();
+    assert!(online.load(Ordering::SeqCst));
+    server.join().unwrap();
+}

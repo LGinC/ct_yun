@@ -1,0 +1,26 @@
+# 账号请用引号包裹。密码也可通过 CT_YUN_PASSWORD 环境变量传入。
+account: "替换为天翼账号"
+password: ""
+data_dir: ./data
+log_dir: ./logs
+
+keepalive:
+  enabled: true
+  desktop_id: 0                  # 0 选择第一台可连接且运行中的云电脑
+  usage_window: ["04:00", "07:00"]  # 北京时间，设为 null 则全天只做轻量保活
+
+points_interval_minutes: 5
+ai:
+  enabled: true
+  message: "你好"
+
+# 兑换会消耗积分，并可能重启绑定的云电脑。用 catalog 核对下列字段后再启用。
+redeem:
+  enabled: false
+  desktop_id: 0
+  product_id: 0
+  product_type: ""
+  cost_points: 0
+  max_quantity: 1
+  interval_days: 1              # 1 表示每天，按上次成功日期计算
+  monthly_days: []              # 例如 [1, 15, -1]，-1 为月末；非空时替代间隔
