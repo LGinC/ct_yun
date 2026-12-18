@@ -8,7 +8,9 @@
 
 [GitHub Actions](.github/workflows/docker.yml) 使用仓库自带的 `GITHUB_TOKEN` 发布镜像，无需配置个人令牌。推送到 `main` 时更新 `ghcr.io/lginc/ct_yun:latest`。推送 `v*` 标签时保留标签原名，例如 `ghcr.io/lginc/ct_yun:v1.0.0`。每次发布还会生成 `sha-<完整提交哈希>` 标签。也可以在 Actions 页面手动运行。
 
-每个标签同时包含 `linux/amd64` 和 `linux/arm64`，Docker 会自动选择匹配的平台。程序使用 musl 编译，运行镜像基于 Alpine 3.23，只从构建阶段复制可执行文件。首次发布后请检查 GitHub Packages 中的包可见性。私有包需要先登录 GHCR，并具有读取该包的权限。
+GitHub Actions 在 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 原生 runner 上并行构建 `linux/amd64` 和 `linux/arm64`，两个架构分别使用独立的 BuildKit 缓存。两边成功后才合并镜像清单并发布标签，Docker 拉取时会自动选择匹配的平台。
+
+程序使用 musl 编译，运行镜像基于 Alpine 3.23，只从构建阶段复制可执行文件。首次发布后请检查 GitHub Packages 中的包可见性。私有包需要先登录 GHCR，并具有读取该包的权限。
 
 ## 首次启动
 
