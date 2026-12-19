@@ -11,6 +11,19 @@ fn only_recognized_login_failures_require_manual_verification() {
 }
 
 #[test]
+fn optional_task_errors_preserve_session_invalidation_through_context() {
+    for code in [40010, 30060, 51030, 51031, 51032, 51040] {
+        let error = anyhow::Error::new(api::ApiError(code)).context("获取 EAI 登录票据失败");
+        assert_eq!(session_error(&error), Some(code));
+    }
+    assert_eq!(
+        session_error(&anyhow::Error::new(api::ApiError(50300))),
+        None
+    );
+    assert_eq!(session_error(&anyhow::anyhow!("上次兑换结果未确认")), None);
+}
+
+#[test]
 fn stale_error_cannot_delete_new_login_or_other_profile() -> Result<()> {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;

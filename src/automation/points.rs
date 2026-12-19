@@ -1,9 +1,11 @@
 use super::redeem;
 use crate::{
+    auth::session_error,
     ctyun::{
-        api::{Api, code, data, number, required},
+        api::{Api, data, number, required},
         eai,
     },
+    health::{AiStatus, Monitor},
     model::{
         config::Config,
         points::{Snapshot, TASKS, Task},
@@ -84,35 +86,55 @@ fn should_chat(today: NaiveDate, last: Option<NaiveDate>, tasks: &[Task]) -> boo
             .any(|t| t.name == TASKS[2] && matches!(t.status, Some(0 | 1)))
 }
 
-fn ai(api: &Api, cfg: &Config, snapshot: &mut Snapshot) -> Result<()> {
-    let path = account_dir(cfg).join("ai.json");
+pub(crate) fn last_ai_attempt(cfg: &Config, today: NaiveDate) -> Result<Option<NaiveDate>> {
+    let day = load(&account_dir(cfg).join("ai.json"))?;
+    ensure!(
+        day.is_none_or(|day| day <= today),
+        "AI 记录日期晚于今天，已暂停发送"
+    );
+    Ok(day)
+}
+
+fn ai(api: &Api, cfg: &Config, snapshot: &mut Snapshot) -> Result<AiStatus> {
     let today = snapshot.updated_at.date_naive();
-    if !should_chat(today, load(&path)?, &snapshot.tasks) {
-        return Ok(());
+    let last = last_ai_attempt(cfg, today)?;
+    if !should_chat(today, last, &snapshot.tasks) {
+        return Ok(if snapshot.tasks[2].status == Some(2) {
+            AiStatus::Completed
+        } else if last == Some(today) {
+            AiStatus::Pending
+        } else {
+            AiStatus::Waiting
+        });
     }
     eai::chat(api, &cfg.ai.message, || {
         ensure!(now().date_naive() == today, "跨日，稍后重新检查 AI 任务");
-        save(&path, &today)
+        save(&account_dir(cfg).join("ai.json"), &today)
     })?;
     if shutdown::requested() {
         log(cfg, "已发送 AI 对话，停止前不再刷新积分");
-        return Ok(());
+        return Ok(AiStatus::Pending);
     }
     *snapshot = refresh(api, cfg)?;
+    if snapshot.updated_at.date_naive() != today {
+        return Ok(AiStatus::Waiting);
+    }
     if snapshot.tasks[2].status == Some(2) {
         log(cfg, "AI 对话任务已确认完成");
+        Ok(AiStatus::Completed)
     } else {
         log(cfg, "已发送 AI 对话，等待积分接口确认，今日不再重复发送");
+        Ok(AiStatus::Pending)
     }
-    Ok(())
 }
 
 pub(super) fn tick(
     api: &Api,
     cfg: &Config,
     previous_usage: &mut Option<(NaiveDate, i64)>,
+    monitor: &Monitor<'_>,
 ) -> Result<()> {
-    let mut snapshot = refresh(api, cfg)?;
+    let snapshot = refresh(api, cfg)?;
     log(
         cfg,
         format_args!(
@@ -122,12 +144,16 @@ pub(super) fn tick(
         ),
     );
     *previous_usage = snapshot.usage();
-    if !shutdown::requested()
-        && cfg.ai.enabled
-        && let Err(err) = ai(api, cfg, &mut snapshot)
-    {
-        log(cfg, format_args!("AI 对话任务失败。{err}"));
-        if code(&err).is_some() {
+    run_tasks(api, cfg, snapshot, monitor)
+}
+
+fn run_tasks(api: &Api, cfg: &Config, mut snapshot: Snapshot, monitor: &Monitor<'_>) -> Result<()> {
+    if !shutdown::requested() && cfg.ai.enabled {
+        let result = ai(api, cfg, &mut snapshot);
+        monitor.ai(&result);
+        if let Err(err) = result
+            && session_error(&err).is_some()
+        {
             return Err(err);
         }
     }
@@ -137,7 +163,13 @@ pub(super) fn tick(
             "跨日，稍后重新检查积分余额"
         );
         ensure!(api.profile()?.bonded_device, "未绑定设备，无法兑换");
-        redeem::run(api, cfg, snapshot.points)?;
+        let result = redeem::run(api, cfg, snapshot.points);
+        monitor.redeem(&result);
+        if let Err(err) = result
+            && session_error(&err).is_some()
+        {
+            return Err(err);
+        }
     }
     Ok(())
 }

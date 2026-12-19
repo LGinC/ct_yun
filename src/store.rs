@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{BufReader, ErrorKind, Write},
     path::{Path, PathBuf},
 };
@@ -17,8 +17,49 @@ pub fn prepare(cfg: &Config) -> Result<()> {
         cfg.data_dir.canonicalize()? != cfg.log_dir.canonicalize()?,
         "数据和日志目录不能相同"
     );
-    fs::create_dir_all(account_dir(cfg))?;
+    let dir = account_dir(cfg);
+    fs::create_dir_all(&dir).with_context(|| format!("无法创建账号目录 {}", dir.display()))?;
     Ok(())
+}
+
+pub fn check_writable(cfg: &Config) -> Result<()> {
+    for dir in [&cfg.data_dir, &account_dir(cfg), &cfg.log_dir] {
+        check_directory(dir)?;
+    }
+    Ok(())
+}
+
+fn check_directory(dir: &Path) -> Result<()> {
+    let path = dir.join(format!(".ct-yun-check-{}", Uuid::new_v4()));
+    let mut owned = false;
+    let operation = (|| -> Result<()> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        owned = true;
+        file.try_lock()?;
+        let second = OpenOptions::new().read(true).write(true).open(&path)?;
+        match second.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(err)) => return Err(err.into()),
+            Ok(()) => anyhow::bail!("文件锁未生效"),
+        }
+        drop(second);
+        drop(file);
+        save(&path, &"check")
+    })();
+    let mut result =
+        operation.with_context(|| format!("检查目录 {} 的写入、文件锁或重命名失败", dir.display()));
+    if owned && let Err(err) = fs::remove_file(&path) {
+        let message = format!("无法清理检查文件 {}: {err}", path.display());
+        result = match result {
+            Ok(()) => Err(anyhow::anyhow!(message)),
+            Err(error) => Err(error.context(message)),
+        };
+    }
+    result
 }
 
 pub fn account_dir(cfg: &Config) -> PathBuf {

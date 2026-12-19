@@ -19,6 +19,39 @@ fn login_errors_keep_the_code_and_only_show_redacted_messages_in_the_terminal() 
 }
 
 #[test]
+fn redaction_masks_overlapping_and_adjacent_secrets_in_the_original_message() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "test-alpha test-alpha-extra",
+            &["test-alpha", "test-alpha-extra"],
+            "*** ***",
+        ),
+        (
+            "test-alpha test-alpha-extra",
+            &["test-alpha-extra", "test-alpha"],
+            "*** ***",
+        ),
+        ("xxabcdeyy", &["abc", "cde"], "xx***yy"),
+        ("ABABA", &["ABA"], "***"),
+        ("😀哈哈哈😃", &["哈哈"], "😀***😃"),
+        ("账号甲账号", &["账号", "账号甲"], "******"),
+        ("aabb", &["aa", "bb"], "******"),
+        ("secret", &["secret", "*"], "***"),
+        ("  拒绝 pass ", &["pass "], "拒绝 ***"),
+        ("untouched", &["", "absent"], "untouched"),
+    ];
+    for (message, secrets, expected) in cases {
+        let body = serde_json::json!({"code":51010, "msg":message}).to_string();
+        let error = decode_response(body.as_bytes(), Some(secrets)).unwrap_err();
+        assert_eq!(code(&error), Some(51010));
+        assert_eq!(
+            format!("{error:#}"),
+            format!("天翼提示「{expected}」: 天翼接口返回错误码 51010")
+        );
+    }
+}
+
+#[test]
 fn captcha_code_survives_message_fallback_and_unsafe_messages_are_omitted() {
     let body = r#"{"code":51030,"msg":"  ","message":"验证码错误"}"#;
     let err = decode_response(body.as_bytes(), Some(&[])).unwrap_err();

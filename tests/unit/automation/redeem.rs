@@ -40,6 +40,31 @@ fn monthly_interval_and_price_guards() {
 }
 
 #[test]
+fn catalog_dates_distinguish_missing_invalid_and_explicitly_unbounded() {
+    let time = DateTime::parse_from_rfc3339("2028-02-29T12:00:00+08:00").unwrap();
+    let raw = json!({"prodId":"101","prodType":"time","costPoints":"30","prodStatus":2,
+        "effDate":null,"expireDate":null});
+    verify(&plan(), &product(&raw), time).unwrap();
+    for key in ["effDate", "expireDate"] {
+        let mut sku = raw.clone();
+        sku.as_object_mut().unwrap().remove(key);
+        assert!(verify(&plan(), &product(&sku), time).is_err());
+        for invalid in [json!(""), json!(" "), json!(0), json!("unknown")] {
+            sku[key] = invalid;
+            assert!(verify(&plan(), &product(&sku), time).is_err());
+        }
+    }
+    let mut sku = raw;
+    sku["effDate"] = json!("2028-02-29 12:00:01");
+    assert!(verify(&plan(), &product(&sku), time).is_err());
+    sku["effDate"] = json!("2028-02-29 12:00:00");
+    sku["expireDate"] = json!("2028-02-29T04:00:00Z");
+    verify(&plan(), &product(&sku), time).unwrap();
+    sku["expireDate"] = json!("2028-02-29T03:59:59Z");
+    assert!(verify(&plan(), &product(&sku), time).is_err());
+}
+
+#[test]
 fn uncertain_order_remains_blocked_after_restart() {
     let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let day = now().date_naive();

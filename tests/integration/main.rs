@@ -85,6 +85,26 @@ fn check_resolves_relative_directories_from_config_location() {
     assert!(!working_dir.join("logs").exists());
 }
 
+#[test]
+fn check_reports_an_unusable_account_directory() {
+    let temp = TestDir::new();
+    let config = include_str!("../../config.example.yaml").replace("替换为天翼账号", "test-user");
+    fs::write(temp.path().join("config.yaml"), config).expect("write config");
+    assert_success(&command(temp.path()).arg("check").output().unwrap());
+    let accounts: Vec<_> = fs::read_dir(temp.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(accounts.len(), 1);
+    fs::remove_dir(&accounts[0]).unwrap();
+    fs::write(&accounts[0], b"unchanged").unwrap();
+
+    let output = command(temp.path()).arg("check").output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("账号目录"));
+    assert_eq!(fs::read(&accounts[0]).unwrap(), b"unchanged");
+}
+
 #[cfg(unix)]
 struct ChildGuard(std::process::Child);
 

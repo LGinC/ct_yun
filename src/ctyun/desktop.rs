@@ -7,7 +7,15 @@ use serde_json::{Value, json};
 pub const LISTS: [&str; 3] = ["desktopList", "desktopPoolList", "preemptionDesktopList"];
 
 // 两个 pageDesktop 接口都支持 getCnt，取更大的完整列表以免拼接时重复设备。
-pub fn list(mut count: usize, mut fetch: impl FnMut(usize) -> Result<Value>) -> Result<Value> {
+pub fn list(count: usize, fetch: impl FnMut(usize) -> Result<Value>) -> Result<Value> {
+    list_until(count, fetch, |_| false)
+}
+
+fn list_until(
+    mut count: usize,
+    mut fetch: impl FnMut(usize) -> Result<Value>,
+    found: impl Fn(&Value) -> bool,
+) -> Result<Value> {
     let mut previous = None;
     loop {
         let page = fetch(count)?;
@@ -19,7 +27,7 @@ pub fn list(mut count: usize, mut fetch: impl FnMut(usize) -> Result<Value>) -> 
         let total = number(&page["totalCnt"])
             .or_else(|| number(&page["total"]))
             .and_then(|n| usize::try_from(n).ok());
-        if total.map_or(received < count, |n| received >= n) {
+        if found(&page) || total.map_or(received < count, |n| received >= n) {
             return Ok(page);
         }
         ensure!(
@@ -50,17 +58,21 @@ fn select(page: &Value, wanted: u64) -> Option<u64> {
 }
 
 pub fn connect(api: &Api, wanted: u64) -> Result<Value> {
-    let page = list(20, |count| {
-        let body = json!({
-            "getCnt": count,
-            "desktopTypes": ["1", "2001", "2002", "2003"],
-            "sortType": "createTimeV1"
-        });
-        data(
-            api.request(Method::POST, "/api/desktop/client/pageDesktop")
-                .json(&body),
-        )
-    })?;
+    let page = list_until(
+        20,
+        |count| {
+            let body = json!({
+                "getCnt": count,
+                "desktopTypes": ["1", "2001", "2002", "2003"],
+                "sortType": "createTimeV1"
+            });
+            data(
+                api.request(Method::POST, "/api/desktop/client/pageDesktop")
+                    .json(&body),
+            )
+        },
+        |page| select(page, wanted).is_some(),
+    )?;
     let id = select(&page, wanted).context("没有符合条件且运行中的云电脑")?;
     let target = id.to_string();
     let mut form = CLINK.form(&api.device);
@@ -77,11 +89,19 @@ pub fn connect(api: &Api, wanted: u64) -> Result<Value> {
         api.request(Method::POST, "/api/desktop/client/connect")
             .form(&form),
     )?;
-    result
+    connection_info(&mut result, id)
+}
+
+fn connection_info(result: &mut Value, selected_id: u64) -> Result<Value> {
+    let info = result
         .get_mut("desktopInfo")
         .filter(|v| v.is_object())
-        .map(Value::take)
-        .context("未获取到云电脑连接信息")
+        .context("未获取到云电脑连接信息")?;
+    ensure!(
+        number(&info["desktopId"]).and_then(|id| u64::try_from(id).ok()) == Some(selected_id),
+        "云电脑连接信息与选定设备不一致"
+    );
+    Ok(info.take())
 }
 
 #[cfg(test)]

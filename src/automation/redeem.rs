@@ -54,6 +54,20 @@ fn desktops(api: &Api) -> Result<Vec<Value>> {
     Ok(items)
 }
 
+fn product(sku: &Value) -> Value {
+    let mut item = json!({
+        "product_id":number(&sku["prodId"]), "name":sku["prodName"], "product_type":sku["prodType"],
+        "cost_points":number(&sku["costPoints"]), "status":number(&sku["prodStatus"])
+    });
+    // 只有显式的 null 表示该端没有期限，缺失字段必须保留为缺失。
+    for (source, target) in [("effDate", "effective"), ("expireDate", "expires")] {
+        if let Some(value) = sku.get(source) {
+            item[target] = value.clone();
+        }
+    }
+    item
+}
+
 fn products(api: &Api) -> Result<Vec<Value>> {
     let malls = data(
         api.request(Method::GET, "/selforder/api/selforder/prod/get")
@@ -63,11 +77,7 @@ fn products(api: &Api) -> Result<Vec<Value>> {
     for mall in malls.as_array().context("积分商城响应错误")? {
         for series in mall["series"].as_array().into_iter().flatten() {
             for sku in series["sku"].as_array().into_iter().flatten() {
-                items.push(json!({
-                    "product_id":number(&sku["prodId"]), "name":sku["prodName"], "product_type":sku["prodType"],
-                    "cost_points":number(&sku["costPoints"]), "status":number(&sku["prodStatus"]),
-                    "effective":sku["effDate"], "expires":sku["expireDate"]
-                }));
+                items.push(product(sku));
             }
         }
     }
@@ -80,8 +90,9 @@ pub fn catalog(api: &Api) -> Result<()> {
     Ok(())
 }
 
-fn parse_time(v: &Value, zone: &FixedOffset) -> Result<Option<DateTime<FixedOffset>>> {
-    if v.is_null() || v == "" {
+fn parse_time(v: Option<&Value>, zone: &FixedOffset) -> Result<Option<DateTime<FixedOffset>>> {
+    let v = v.context("商品缺少有效期字段，暂停兑换")?;
+    if v.is_null() {
         return Ok(None);
     }
     let s = v.as_str().context("商品时间格式错误")?.trim();
@@ -90,7 +101,11 @@ fn parse_time(v: &Value, zone: &FixedOffset) -> Result<Option<DateTime<FixedOffs
     }
     let local = NaiveDateTime::parse_from_str(&s.replace('T', " "), "%F %T%.f")
         .context("无法确认商品有效期")?;
-    Ok(zone.from_local_datetime(&local).single())
+    Ok(Some(
+        zone.from_local_datetime(&local)
+            .single()
+            .context("无法确认商品有效期")?,
+    ))
 }
 
 fn verify(plan: &Redeem, sku: &Value, time: DateTime<FixedOffset>) -> Result<()> {
@@ -107,8 +122,8 @@ fn verify(plan: &Redeem, sku: &Value, time: DateTime<FixedOffset>) -> Result<()>
         "商品当前不可兑换"
     );
     ensure!(
-        parse_time(&sku["effective"], time.offset())?.is_none_or(|t| time >= t)
-            && parse_time(&sku["expires"], time.offset())?.is_none_or(|t| time <= t),
+        parse_time(sku.get("effective"), time.offset())?.is_none_or(|t| time >= t)
+            && parse_time(sku.get("expires"), time.offset())?.is_none_or(|t| time <= t),
         "商品不在有效期内"
     );
     Ok(())

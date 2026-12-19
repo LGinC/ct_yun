@@ -3,6 +3,66 @@ use crate::store::{lock, prepare};
 use std::fs;
 
 #[test]
+fn snapshot_must_be_recent_even_when_the_worker_just_synced() -> Result<()> {
+    let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
+    cfg.keepalive.enabled = false;
+    cfg.points_interval_minutes = 11;
+    let time = now();
+    let state = Runtime {
+        last_sync: Some(time),
+        ..Runtime::default()
+    };
+    let boundary = time - Duration::minutes(14);
+    assert!(state.fresh(&cfg, time, Some(boundary)));
+    assert!(!state.fresh(&cfg, time, Some(boundary - Duration::seconds(1))));
+    assert!(!state.fresh(&cfg, time, Some(time + Duration::seconds(1))));
+    assert!(!state.fresh(&cfg, time, None));
+    Ok(())
+}
+
+#[test]
+fn health_checks_ai_history_without_modifying_it_or_requiring_it_when_disabled() -> Result<()> {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
+    cfg.data_dir = dir.join("data");
+    cfg.log_dir = dir.join("logs");
+    cfg.keepalive.enabled = false;
+    prepare(&cfg)?;
+    let guard = lock(&cfg.data_dir.join("run.lock"))?;
+    let monitor = Monitor::start(&cfg)?;
+    save(
+        &account_dir(&cfg).join("status.json"),
+        &Snapshot {
+            updated_at: now(),
+            points: 10,
+            tasks: vec![],
+        },
+    )?;
+    monitor.synced(true);
+    check(&cfg)?;
+    monitor.ai(&Err(anyhow::anyhow!("EAI 没有可用模型")));
+    monitor.synced(true);
+    assert!(check(&cfg).is_err());
+    monitor.ai(&Ok(AiStatus::Completed));
+    monitor.synced(true);
+    check(&cfg)?;
+    let ai = account_dir(&cfg).join("ai.json");
+    let runtime = cfg.data_dir.join("runtime.json");
+    let original = fs::read(&runtime)?;
+    save(&ai, &(now().date_naive() + Duration::days(7)))?;
+    assert!(check(&cfg).is_err());
+    fs::write(&ai, b"{")?;
+    assert!(check(&cfg).is_err());
+    assert_eq!(fs::read(&ai)?, b"{");
+    assert_eq!(fs::read(&runtime)?, original);
+    cfg.ai.enabled = false;
+    check(&cfg)?;
+    drop(guard);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn health_tracks_independent_workers_and_rejects_stale_or_stopped_runs() -> Result<()> {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
@@ -29,7 +89,7 @@ fn health_tracks_independent_workers_and_rejects_stale_or_stopped_runs() -> Resu
             .state
             .lock()
             .unwrap()
-            .fresh(&cfg, now() + Duration::minutes(4))
+            .fresh(&cfg, now() + Duration::minutes(4), Some(now()))
     );
     for _ in 0..3 {
         monitor.disconnected();

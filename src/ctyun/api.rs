@@ -78,18 +78,27 @@ fn server_message(envelope: &Value, secrets: &[&str]) -> Option<String> {
     let message = ["msg", "message"]
         .iter()
         .filter_map(|key| envelope[key].as_str())
-        .map(str::trim)
-        .find(|text| !text.is_empty())?;
+        .find(|text| !text.trim().is_empty())?;
     if message.len() > 1024 || message.chars().any(char::is_control) {
         return None;
     }
-    let mut text = message.to_owned();
-    for secret in secrets {
-        if !secret.is_empty() {
-            text = text.replace(secret, "***");
+    let mut text = String::new();
+    let mut end = 0;
+    // 从原文的每个字符边界匹配，重叠的敏感字段合并遮盖。
+    for (start, _) in message.char_indices() {
+        for &secret in secrets {
+            if secret.is_empty() || !message[start..].starts_with(secret) {
+                continue;
+            }
+            if start >= end {
+                text.push_str(&message[end..start]);
+                text.push_str("***");
+            }
+            end = end.max(start + secret.len());
         }
     }
-    Some(text)
+    text.push_str(&message[end..]);
+    Some(text.trim().to_owned())
 }
 
 fn decode_response(res: impl Read, redact: Option<&[&str]>) -> Result<Value> {

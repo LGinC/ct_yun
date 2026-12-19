@@ -12,6 +12,16 @@ use crate::{
 use anyhow::Result;
 use std::{thread, time::Duration};
 
+fn finish_sync(cfg: &Config, monitor: &Monitor<'_>, result: Result<()>) -> Duration {
+    monitor.synced(result.is_ok());
+    let interval = Duration::from_secs(cfg.points_interval_minutes * 60);
+    if let Err(err) = result {
+        log(cfg, format_args!("同步失败。{err}"));
+        return interval.min(Duration::from_secs(60));
+    }
+    interval
+}
+
 pub(super) fn run(cfg: &Config) -> Result<()> {
     let _lock = store::lock(&cfg.data_dir.join("run.lock"))?;
     shutdown::listen()?;
@@ -32,15 +42,9 @@ pub(super) fn run(cfg: &Config) -> Result<()> {
         while !shutdown::requested() {
             let result = with_session(cfg, NATIVE, |api| {
                 shutdown::check()?;
-                points::tick(api, cfg, &mut previous_usage)
+                points::tick(api, cfg, &mut previous_usage, &monitor)
             });
-            monitor.synced(result.is_ok());
-            let mut wait = cfg.points_interval_minutes * 60;
-            if let Err(err) = result {
-                log(cfg, format_args!("同步失败。{err}"));
-                wait = wait.min(60);
-            }
-            shutdown::wait(Duration::from_secs(wait));
+            shutdown::wait(finish_sync(cfg, &monitor, result));
         }
     });
     log(cfg, "后台服务已停止");

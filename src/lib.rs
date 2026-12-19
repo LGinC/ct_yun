@@ -27,6 +27,7 @@ pub fn execute(command: &str, config_path: &Path) -> Result<()> {
     store::prepare(&cfg)?;
     match command {
         "check" => {
+            store::check_writable(&cfg)?;
             println!(
                 "配置有效，数据目录 {}，日志目录 {}",
                 cfg.data_dir.display(),

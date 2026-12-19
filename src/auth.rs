@@ -97,8 +97,12 @@ fn needs_login(code: i64) -> bool {
     matches!(code, 30060 | 51010 | 51030..=51032 | 51040)
 }
 
+pub(crate) fn session_error(err: &anyhow::Error) -> Option<i64> {
+    api::code(err).filter(|code| matches!(code, 40010 | 30060 | 51030..=51032 | 51040))
+}
+
 fn invalidate(cfg: &Config, api: &Api, err: &anyhow::Error) -> Result<()> {
-    let Some(code @ (40010 | 30060 | 51030..=51032 | 51040)) = api::code(err) else {
+    let Some(code) = session_error(err) else {
         return Ok(());
     };
     let _lock = lock(&cfg.data_dir.join("auth.lock"))?;
