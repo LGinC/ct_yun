@@ -14,9 +14,17 @@ use std::{thread, time::Duration};
 pub(super) fn run(cfg: &Config) -> Result<()> {
     let _lock = store::lock(&cfg.data_dir.join("run.lock"))?;
     shutdown::listen()?;
-    log(cfg, "后台服务启动");
+    log(
+        cfg,
+        format_args!(
+            "后台服务启动 | 北京时间 | 积分查询间隔 {} 分钟 | {}",
+            cfg.points_interval_minutes,
+            cfg.keepalive.plan_at(crate::now().time())?
+        ),
+    );
     thread::scope(|scope| {
         let mut started = false;
+        let mut previous_usage = None;
         while !shutdown::requested() {
             let result = with_session(cfg, NATIVE, |api| {
                 shutdown::check()?;
@@ -24,7 +32,7 @@ pub(super) fn run(cfg: &Config) -> Result<()> {
                     scope.spawn(|| keepalive::run(cfg));
                     started = true;
                 }
-                points::tick(api, cfg)
+                points::tick(api, cfg, &mut previous_usage)
             });
             let mut wait = cfg.points_interval_minutes * 60;
             if let Err(err) = result {

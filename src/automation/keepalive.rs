@@ -29,9 +29,9 @@ fn maintain(cfg: &Config, api: &Api) -> Result<()> {
                     log(
                         cfg,
                         if formal {
-                            "已建立计时会话，发送心跳中"
+                            "[保活] 计时会话已连接，开始发送心跳，累计时长以天翼记录为准"
                         } else {
-                            "云电脑轻量保活已连接"
+                            "[保活] 轻量保活已连接，当前不发送计时心跳"
                         },
                     );
                 }
@@ -56,7 +56,7 @@ pub(super) fn run(cfg: &Config) {
         if let Err(err) = result {
             log(
                 cfg,
-                format_args!("保活中断，{delay} 秒后重新获取连接信息。{err}"),
+                format_args!("[保活] 连接中断，{delay} 秒后重新获取连接信息。{err}"),
             );
             shutdown::wait(Duration::from_secs(delay));
             delay = (delay * 2).min(120);

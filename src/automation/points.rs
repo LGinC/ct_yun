@@ -102,9 +102,21 @@ fn ai(api: &Api, cfg: &Config, snapshot: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn tick(api: &Api, cfg: &Config) -> Result<()> {
+pub(super) fn tick(
+    api: &Api,
+    cfg: &Config,
+    previous_usage: &mut Option<(NaiveDate, i64)>,
+) -> Result<()> {
     let mut snapshot = refresh(api, cfg)?;
-    log(cfg, &snapshot);
+    log(
+        cfg,
+        format_args!(
+            "[积分查询] {} | {}",
+            snapshot.summary(*previous_usage),
+            cfg.keepalive.plan_at(snapshot.updated_at.time())?
+        ),
+    );
+    *previous_usage = snapshot.usage();
     if !shutdown::requested()
         && cfg.ai.enabled
         && let Err(err) = ai(api, cfg, &mut snapshot)

@@ -92,6 +92,21 @@ impl Config {
 }
 
 impl Keepalive {
+    pub(crate) fn plan_at(&self, now: NaiveTime) -> Result<String> {
+        if !self.enabled {
+            return Ok("保活已关闭".into());
+        }
+        let Some([start, end]) = self.window()? else {
+            return Ok("全天轻量保活".into());
+        };
+        let window = format!("{}–{}", start.format("%H:%M"), end.format("%H:%M"));
+        Ok(if Self::in_window(now, start, end) {
+            format!("计时窗口内（{window}）")
+        } else {
+            format!("轻量保活时段（计时窗口 {window}）")
+        })
+    }
+
     fn window(&self) -> Result<Option<[NaiveTime; 2]>> {
         let Some([start, end]) = &self.usage_window else {
             return Ok(None);
@@ -103,15 +118,19 @@ impl Keepalive {
         Ok(Some(window))
     }
 
+    fn in_window(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
+        if start < end {
+            (start..end).contains(&now)
+        } else {
+            now >= start || now < end
+        }
+    }
+
     pub(crate) fn cycle(&self, now: NaiveTime) -> Result<(bool, Duration)> {
         let Some([start, end]) = self.window()? else {
             return Ok((false, Duration::from_secs(60)));
         };
-        let formal = if start < end {
-            (start..end).contains(&now)
-        } else {
-            now >= start || now < end
-        };
+        let formal = Self::in_window(now, start, end);
         let boundary = if formal { end } else { start };
         let left = (boundary.num_seconds_from_midnight() + 86400 - now.num_seconds_from_midnight())
             % 86400;

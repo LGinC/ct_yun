@@ -33,7 +33,7 @@ pub fn execute(command: &str, config_path: &Path) -> Result<()> {
         "login" => auth::login(&cfg),
         "status" => with_session(&cfg, NATIVE, |api| {
             let snapshot = points::refresh(api, &cfg)?;
-            println!("{snapshot}");
+            println!("{}", snapshot.summary(None));
             println!("{}", serde_json::to_string_pretty(&snapshot)?);
             Ok(())
         }),

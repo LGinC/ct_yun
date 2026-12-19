@@ -30,3 +30,43 @@ fn overnight_window_switches_at_boundary() {
         );
     }
 }
+
+#[test]
+fn plan_reports_disabled_and_all_day_lightweight() {
+    let mut keepalive = Keepalive {
+        enabled: false,
+        desktop_id: 0,
+        usage_window: Some(["08:31".into(), "09:01".into()]),
+    };
+    let now = "08:45:00".parse().unwrap();
+    assert_eq!(keepalive.plan_at(now).unwrap(), "保活已关闭");
+    keepalive.enabled = true;
+    keepalive.usage_window = None;
+    assert_eq!(keepalive.plan_at(now).unwrap(), "全天轻量保活");
+}
+
+#[test]
+fn plan_reports_daytime_and_overnight_window_boundaries() {
+    let mut keepalive = Keepalive {
+        enabled: true,
+        desktop_id: 0,
+        usage_window: Some(["08:31".into(), "09:01".into()]),
+    };
+    for (clock, expected) in [
+        ("08:30:59", "轻量保活时段（计时窗口 08:31–09:01）"),
+        ("08:31:00", "计时窗口内（08:31–09:01）"),
+        ("09:00:59", "计时窗口内（08:31–09:01）"),
+        ("09:01:00", "轻量保活时段（计时窗口 08:31–09:01）"),
+    ] {
+        assert_eq!(keepalive.plan_at(clock.parse().unwrap()).unwrap(), expected);
+    }
+    keepalive.usage_window = Some(["23:00".into(), "01:00".into()]);
+    for (clock, expected) in [
+        ("22:59:59", "轻量保活时段（计时窗口 23:00–01:00）"),
+        ("23:00:00", "计时窗口内（23:00–01:00）"),
+        ("00:59:59", "计时窗口内（23:00–01:00）"),
+        ("01:00:00", "轻量保活时段（计时窗口 23:00–01:00）"),
+    ] {
+        assert_eq!(keepalive.plan_at(clock.parse().unwrap()).unwrap(), expected);
+    }
+}
