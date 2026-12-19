@@ -1,9 +1,9 @@
 use crate::{model::clink::Connection, shutdown};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rand::{CryptoRng, RngCore, rngs::OsRng};
+use rand::{TryCryptoRng, rngs::SysRng};
 use reqwest::Url;
-use rsa::{BigUint, Oaep, RsaPublicKey, traits::PublicKeyParts};
+use rsa::{BoxedUint, PublicKey, traits::PublicKeyParts};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use serde_json::{Value, json};
 use sha1::Sha1;
@@ -222,7 +222,7 @@ fn run<S: Read + Write>(
             break;
         }
         if data.starts_with(b"REDQ") {
-            socket.send(Message::Binary(redq_response(&data, &mut OsRng)?.into()))?;
+            socket.send(Message::Binary(redq_response(&data, &mut SysRng)?.into()))?;
             if !formal && reported.is_none() {
                 online();
                 reported = Some(Instant::now());
@@ -311,17 +311,18 @@ fn login(desktop_id: u32, token: &str, device_code: &str, account: &str) -> Resu
     frame(112, &payload, false)
 }
 
-fn redq_response<R: RngCore + CryptoRng>(challenge: &[u8], random: &mut R) -> Result<Vec<u8>> {
+fn redq_response(challenge: &[u8], random: &mut impl TryCryptoRng) -> Result<Vec<u8>> {
     ensure!(
         challenge.starts_with(b"REDQ") && challenge.len() >= 182,
         "Clink REDQ 报文无效"
     );
-    let modulus = BigUint::from_bytes_be(&challenge[48..177]);
+    ensure!(challenge[48] == 0, "Clink REDQ 公钥长度无效");
+    let modulus = BoxedUint::from_be_slice_vartime(&challenge[49..177]);
     let exponent = u32::from_be_bytes([0, challenge[179], challenge[180], challenge[181]]);
-    let key = RsaPublicKey::new(modulus, BigUint::from(exponent)).context("Clink REDQ 公钥无效")?;
+    let key = PublicKey::new(modulus, BoxedUint::from(exponent)).context("Clink REDQ 公钥无效")?;
     ensure!(key.size() == 128, "Clink REDQ 公钥长度无效");
     let cipher = key
-        .encrypt(random, Oaep::new::<Sha1>(), &[0])
+        .oaep_encrypt_with_rng::<Sha1, _>(random, &[0])
         .context("Clink REDQ 加密失败")?;
     let mut response = vec![1, 0, 0, 0];
     response.extend_from_slice(&cipher);

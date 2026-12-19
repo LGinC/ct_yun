@@ -5,9 +5,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ecb::cipher::{BlockDecryptMut, KeyInit, block_padding::Pkcs7};
 use md5::Md5;
-use rand::rngs::OsRng;
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey};
+use rsa::{PublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -37,7 +36,7 @@ fn decrypt(value: &str, key: &[u8]) -> Result<Vec<u8>> {
         .to_vec())
 }
 
-fn public_key(value: &str) -> Result<RsaPublicKey> {
+fn public_key(value: &str) -> Result<PublicKey> {
     let encoded = value
         .lines()
         .filter(|line| !line.trim_start().starts_with("-----"))
@@ -45,8 +44,8 @@ fn public_key(value: &str) -> Result<RsaPublicKey> {
         .filter(|character| !character.is_whitespace())
         .collect::<String>();
     let key = STANDARD.decode(encoded).context("EAI 公钥格式无效")?;
-    RsaPublicKey::from_public_key_der(&key)
-        .or_else(|_| RsaPublicKey::from_pkcs1_der(&key))
+    PublicKey::from_public_key_der(&key)
+        .or_else(|_| PublicKey::from_pkcs1_der(&key))
         .map_err(|_| anyhow!("EAI RSA 公钥无效"))
 }
 
@@ -266,7 +265,7 @@ pub fn chat(api: &Api, message: &str, before_send: impl FnOnce() -> Result<()>) 
         .ok_or_else(|| anyhow!("EAI 网关缺少公钥编号"))?;
     let client_key = random(16);
     let encrypted = key
-        .encrypt(&mut OsRng, Pkcs1v15Encrypt, client_key.as_bytes())
+        .pkcs1v15_encrypt(client_key.as_bytes())
         .map_err(|_| anyhow!("EAI 公钥加密失败"))?;
     let ticket = api.ticket(SERVICE).context("获取 EAI 登录票据失败")?;
     let authorized = data(

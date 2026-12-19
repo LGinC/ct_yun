@@ -2,7 +2,7 @@ use crate::model::auth::{CLINK, Identity, Profile};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use md5::Md5;
-use rand::{Rng, distributions::Alphanumeric};
+use rand::distr::{Alphanumeric, SampleString};
 use reqwest::{
     Method,
     blocking::{Client, RequestBuilder, Response},
@@ -43,11 +43,7 @@ pub fn sha(value: &str) -> String {
 }
 
 pub fn random(n: usize) -> String {
-    rand::thread_rng()
-        .sample_iter(Alphanumeric)
-        .take(n)
-        .map(char::from)
-        .collect()
+    Alphanumeric.sample_string(&mut rand::rng(), n)
 }
 
 pub fn number(v: &Value) -> Option<i64> {

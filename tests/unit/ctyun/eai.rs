@@ -86,3 +86,22 @@ fn gateway_rejects_unsafe_urls() {
     assert!(origin(&json!({"eai":{"privateHost":"https://example.com/path"}})).is_err());
     assert!(origin(&json!({"eai":{"privateHost":"https://example.com"}})).is_ok());
 }
+
+#[test]
+fn public_key_accepts_rsa_encodings_and_encrypts() -> Result<()> {
+    use rsa::{BoxedUint, pkcs1::EncodeRsaPublicKey, pkcs8::EncodePublicKey};
+
+    let modulus = BoxedUint::from_be_slice_vartime(&[0xff; 256]);
+    let expected = PublicKey::new(modulus, BoxedUint::from(65537u32))?;
+    let spki = STANDARD.encode(expected.to_public_key_der()?.as_bytes());
+    let pkcs1 = STANDARD.encode(expected.to_pkcs1_der()?.as_bytes());
+    let pem = format!("-----BEGIN PUBLIC KEY-----\n{spki}\n-----END PUBLIC KEY-----");
+    for encoded in [spki, pkcs1, pem] {
+        let key = public_key(&encoded)?;
+        assert_eq!(key, expected);
+        assert_eq!(key.pkcs1v15_encrypt(b"0123456789abcdef")?.len(), 256);
+    }
+    assert!(public_key("aGVsbG8=").is_err());
+    assert!(public_key("!").is_err());
+    Ok(())
+}

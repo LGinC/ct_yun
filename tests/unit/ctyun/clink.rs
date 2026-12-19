@@ -3,29 +3,28 @@ use sha2::{Digest, Sha256};
 
 struct SequentialRandom(u8);
 
-impl RngCore for SequentialRandom {
-    fn next_u32(&mut self) -> u32 {
+impl rand::TryRng for SequentialRandom {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut bytes = [0; 4];
-        self.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut bytes = [0; 8];
-        self.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
     }
-    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Self::Error> {
         for byte in bytes {
             *byte = self.0;
             self.0 = self.0.wrapping_add(1);
         }
-    }
-    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> std::result::Result<(), rand::Error> {
-        self.fill_bytes(bytes);
         Ok(())
     }
 }
-impl CryptoRng for SequentialRandom {}
+impl TryCryptoRng for SequentialRandom {}
 
 #[test]
 fn redq_matches_reference_vector() {
@@ -40,6 +39,8 @@ fn redq_matches_reference_vector() {
         "5c68887672231fb4675559a9dda74e74d3d08108ee9562b0895cf99127aaff69"
     );
     assert!(redq_response(b"REDQ", &mut SequentialRandom(0)).is_err());
+    challenge[48] = 1;
+    assert!(redq_response(&challenge, &mut SequentialRandom(0)).is_err());
 }
 
 #[test]
