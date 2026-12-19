@@ -1,7 +1,7 @@
 use crate::{
     ctyun::{
         api::{Api, data, decode, number, send},
-        desktop::desktop_id,
+        desktop,
     },
     model::{
         config::{Config, Redeem},
@@ -33,14 +33,16 @@ fn due(plan: &Redeem, history: &History, day: NaiveDate) -> bool {
 }
 
 fn desktops(api: &Api) -> Result<Vec<Value>> {
-    let page = data(
-        api.request(Method::POST, "/selforder/api/desktop/client/pageDesktop")
-            .json(&json!({"getCnt":30})),
-    )?;
+    let page = desktop::list(30, |count| {
+        data(
+            api.request(Method::POST, "/selforder/api/desktop/client/pageDesktop")
+                .json(&json!({"getCnt":count})),
+        )
+    })?;
     let mut items = Vec::new();
-    for key in ["desktopList", "desktopPoolList", "preemptionDesktopList"] {
+    for key in desktop::LISTS {
         for item in page[key].as_array().into_iter().flatten() {
-            if let Some(id) = desktop_id(item) {
+            if let Some(id) = desktop::desktop_id(item) {
                 let name = item["desktopName"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -125,20 +127,29 @@ fn order(plan: &Redeem, balance: u64) -> Value {
     json!({"busiChannel":"010","orderType":1,"pointType":1,"points":count * plan.cost_points,"sku":sku})
 }
 
+pub(crate) fn history(cfg: &Config) -> Result<Option<History>> {
+    let history: Option<History> = load(&account_dir(cfg).join("redeem.json"))?;
+    if let Some(history) = &history {
+        history.validate()?;
+    }
+    Ok(history)
+}
+
 fn submit(
     path: &Path,
     mut history: History,
     day: NaiveDate,
     order: Value,
-    send: impl FnOnce(&Value) -> Result<()>,
+    send: impl FnOnce(&Value) -> Result<NaiveDate>,
 ) -> Result<()> {
     history.last_attempt = Some(day);
     history.pending = Some(order);
     save(path, &history)?;
-    send(history.pending.as_ref().unwrap())
+    let completed = send(history.pending.as_ref().unwrap())
         .context("兑换结果未确认，已停止自动兑换，请核对订单")?;
     history.pending = None;
-    history.last_success = Some(day);
+    history.last_attempt = Some(day.max(completed));
+    history.last_success = history.last_attempt;
     save(path, &history).context("服务端已确认兑换，本地状态保存失败，请核对订单")
 }
 
@@ -146,7 +157,7 @@ pub(super) fn run(api: &Api, cfg: &Config, balance: u64) -> Result<()> {
     let dir = account_dir(cfg);
     let _lock = lock(&dir.join("redeem.lock"))?;
     let path = dir.join("redeem.json");
-    let history: History = load(&path)?.unwrap_or_default();
+    let history = history(cfg)?.unwrap_or_default();
     ensure!(
         history.pending.is_none(),
         "上次兑换结果未确认，自动兑换已暂停，请核对 redeem.json"
@@ -181,7 +192,7 @@ pub(super) fn run(api: &Api, cfg: &Config, balance: u64) -> Result<()> {
             api.request(Method::POST, "/selforder/api/selforder/paas/placeOrder")
                 .json(request),
         )?)?;
-        Ok(())
+        Ok(now().date_naive())
     })?;
     log(
         cfg,
@@ -190,15 +201,22 @@ pub(super) fn run(api: &Api, cfg: &Config, balance: u64) -> Result<()> {
     Ok(())
 }
 
+fn confirm(history: &mut History, success: bool, day: NaiveDate) -> Result<()> {
+    let attempt = history.last_attempt.context("兑换记录缺少提交日期")?;
+    ensure!(history.pending.take().is_some(), "没有待核对的兑换");
+    history.last_attempt = Some(attempt.max(day));
+    if success {
+        history.last_success = history.last_attempt;
+    }
+    Ok(())
+}
+
 pub fn resolve(cfg: &Config, success: bool) -> Result<()> {
     let dir = account_dir(cfg);
     let _lock = lock(&dir.join("redeem.lock"))?;
     let path = dir.join("redeem.json");
-    let mut history: History = load(&path)?.context("没有兑换记录")?;
-    ensure!(history.pending.take().is_some(), "没有待核对的兑换");
-    if success {
-        history.last_success = history.last_attempt;
-    }
+    let mut history = history(cfg)?.context("没有兑换记录")?;
+    confirm(&mut history, success, now().date_naive())?;
     save(&path, &history)?;
     log(
         cfg,

@@ -8,7 +8,7 @@ fn snapshot(progress: i64) -> Snapshot {
             .map(|name| Task {
                 name: name.into(),
                 status: Some(if name == TASKS[1] { 1 } else { 2 }),
-                progress: if name == TASKS[1] { progress } else { 1 },
+                progress: Some(if name == TASKS[1] { progress } else { 1 }),
             })
             .into(),
     }

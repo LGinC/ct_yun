@@ -53,6 +53,7 @@ fn help_works_without_a_config_file() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ct-yun"));
     assert!(stdout.contains("check"));
+    assert!(stdout.contains("health"));
     assert!(!working_dir.path().join("data").exists());
     assert!(!working_dir.path().join("logs").exists());
 }
@@ -119,7 +120,10 @@ fn run_stops_after_signal(signal: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let log = fs::read_to_string(&log_file).unwrap_or_default();
-        if log.contains("同步失败") && log.contains("需要人工登录") {
+        if log.contains("同步失败")
+            && log.contains("需要人工登录")
+            && log.contains("[保活] 连接中断")
+        {
             break;
         }
         if let Some(status) = child.0.try_wait().expect("check run command") {
@@ -131,6 +135,13 @@ fn run_stops_after_signal(signal: &str) {
         );
         thread::sleep(Duration::from_millis(25));
     }
+
+    let output = command(temp.path()).arg("health").output().unwrap();
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["running"], true);
+    assert_eq!(report["runtime"]["keepalive_mode"], "retrying");
+    assert_eq!(report["redeem_pending"], false);
 
     let output = Command::new("kill")
         .arg(format!("-{signal}"))

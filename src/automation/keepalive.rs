@@ -1,6 +1,7 @@
 use crate::{
     auth::with_session,
     ctyun::{api::Api, clink, desktop},
+    health::Monitor,
     model::{auth::CLINK, config::Config},
     now, shutdown,
     store::log,
@@ -8,11 +9,12 @@ use crate::{
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
-fn maintain(cfg: &Config, api: &Api) -> Result<()> {
+fn maintain(cfg: &Config, api: &Api, monitor: &Monitor<'_>) -> Result<()> {
     let profile = api.profile()?;
     let route = desktop::connect(api, cfg.keepalive.desktop_id)?;
     let mut mode = None;
     while !shutdown::requested() {
+        let start = Instant::now();
         let (formal, duration) = cfg.keepalive.cycle(now().time())?;
         if mode.is_some_and(|last| last != formal) {
             return Ok(());
@@ -23,9 +25,11 @@ fn maintain(cfg: &Config, api: &Api) -> Result<()> {
             &profile.user_name,
             &api.device,
             formal,
-            duration,
+            start + duration,
             || {
+                monitor.connected(formal);
                 if mode.is_none() {
+                    mode = Some(formal);
                     log(
                         cfg,
                         if formal {
@@ -37,16 +41,15 @@ fn maintain(cfg: &Config, api: &Api) -> Result<()> {
                 }
             },
         )?;
-        mode = Some(formal);
     }
     Ok(())
 }
 
-pub(super) fn run(cfg: &Config) {
+pub(super) fn run(cfg: &Config, monitor: &Monitor<'_>) {
     let mut delay = 5;
     while !shutdown::requested() {
         let start = Instant::now();
-        let result = with_session(cfg, CLINK, |api| maintain(cfg, api));
+        let result = with_session(cfg, CLINK, |api| maintain(cfg, api, monitor));
         if shutdown::requested() {
             break;
         }
@@ -54,6 +57,7 @@ pub(super) fn run(cfg: &Config) {
             delay = 5;
         }
         if let Err(err) = result {
+            monitor.disconnected();
             log(
                 cfg,
                 format_args!("[保活] 连接中断，{delay} 秒后重新获取连接信息。{err}"),

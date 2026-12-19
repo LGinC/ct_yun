@@ -67,6 +67,27 @@ fn invalid_endpoint_and_formal_credentials_are_rejected() {
 }
 
 #[test]
+fn handshake_cannot_extend_an_expired_window() {
+    let route = json!({"desktopId":7, "host":"server", "port":"443", "clinkLvsOutHost":"localhost:443", "token":"token", "tenantMemberAccount":"account"});
+    let info = Connection::parse(&route, true, "device").unwrap();
+    let mut socket = WebSocket::from_raw_socket(
+        std::io::Cursor::new(Vec::new()),
+        tungstenite::protocol::Role::Client,
+        None,
+    );
+    run(
+        &mut socket,
+        &info,
+        (1, "user", "device"),
+        true,
+        Instant::now(),
+        || panic!("late login"),
+    )
+    .unwrap();
+    assert!(socket.get_ref().get_ref().is_empty());
+}
+
+#[test]
 fn formal_session_exchanges_login_and_heartbeat() {
     use std::{
         net::TcpListener,
@@ -133,7 +154,7 @@ fn formal_session_exchanges_login_and_heartbeat() {
         &info,
         (123, "user", "device"),
         true,
-        Duration::from_millis(5700),
+        Instant::now() + Duration::from_millis(6500),
         move || flag.store(true, Ordering::SeqCst),
     )
     .unwrap();

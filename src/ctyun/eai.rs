@@ -21,6 +21,7 @@ const SERVICE: &str = "https://eaichat.ctyun.cn:443/chat/#/aichat";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
 const VERSION: &str = "202060305";
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn decrypt(value: &str, key: &[u8]) -> Result<Vec<u8>> {
     let encoded: String = value
@@ -124,6 +125,7 @@ fn send(request: RequestBuilder) -> Result<Response> {
 
 fn base_headers(request: RequestBuilder, xuid: &str) -> RequestBuilder {
     request
+        .timeout(REQUEST_TIMEOUT)
         .header("User-Agent", USER_AGENT)
         .header("x-client-trace-id", Uuid::new_v4().to_string())
         .header("x-eai-xuid", xuid)
@@ -183,37 +185,29 @@ fn signed(
 }
 
 fn choose_model(models: &[Value]) -> Option<&str> {
-    let valid = |model: &&Value| {
-        model
-            .get("keyModel")
-            .and_then(Value::as_str)
-            .is_some_and(|key| !key.is_empty())
-    };
-    let available = |model: &&Value| {
-        model
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|status| {
-                status.eq_ignore_ascii_case("available") || status.eq_ignore_ascii_case("avaiable")
-            })
-    };
-    let mut candidates: Vec<_> = models.iter().filter(valid).filter(available).collect();
-    if candidates.is_empty() {
-        candidates = models.iter().filter(valid).collect();
-    }
-    candidates
+    models
         .iter()
-        .find(|model| {
+        .filter(|model| {
             model
-                .get("type")
+                .get("status")
                 .and_then(Value::as_str)
-                .is_some_and(|kind| {
-                    kind.eq_ignore_ascii_case("text") || kind.eq_ignore_ascii_case("chat")
+                .is_some_and(|status| {
+                    status.eq_ignore_ascii_case("available")
+                        || status.eq_ignore_ascii_case("avaiable")
                 })
+                && model
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        kind.eq_ignore_ascii_case("text") || kind.eq_ignore_ascii_case("chat")
+                    })
         })
-        .or_else(|| candidates.first())?
-        .get("keyModel")?
-        .as_str()
+        .find_map(|model| {
+            model
+                .get("keyModel")?
+                .as_str()
+                .filter(|key| !key.trim().is_empty())
+        })
 }
 
 fn validate_sse(bytes: &[u8]) -> Result<()> {
@@ -244,7 +238,7 @@ pub fn chat(api: &Api, message: &str, before_send: impl FnOnce() -> Result<()>) 
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(150))
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .context("初始化 EAI HTTP 客户端失败")?;
     let xuid = format!("pubweb_{}", Uuid::new_v4());

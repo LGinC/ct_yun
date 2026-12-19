@@ -10,7 +10,7 @@ fn main() -> Result<()> {
             "--config" => config = args.next().context("请指定 YAML 文件")?.into(),
             "--help" | "-h" => {
                 println!(
-                    "ct-yun [run|login|status|catalog|check|resolve-success|resolve-failed] [--config config.yaml]"
+                    "ct-yun [run|login|status|health|catalog|check|resolve-success|resolve-failed] [--config config.yaml]"
                 );
                 return Ok(());
             }

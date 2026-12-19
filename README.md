@@ -8,7 +8,7 @@
 
 [GitHub Actions](.github/workflows/docker.yml) 使用仓库自带的 `GITHUB_TOKEN` 发布镜像，无需配置个人令牌。推送到 `main` 时更新 `ghcr.io/lginc/ct_yun:latest`。推送 `v*` 标签时保留标签原名，例如 `ghcr.io/lginc/ct_yun:v1.0.0`。每次发布还会生成 `sha-<完整提交哈希>` 标签。也可以在 Actions 页面手动运行。
 
-GitHub Actions 在 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 原生 runner 上并行构建 `linux/amd64` 和 `linux/arm64`，两个架构分别使用独立的 BuildKit 缓存。两边成功后才合并镜像清单并发布标签，Docker 拉取时会自动选择匹配的平台。
+GitHub Actions 在 PR 和发布前使用 Rust 1.94.1 运行格式检查、Clippy 和全部测试。PR 仅执行检查，没有镜像写入权限。发布检查通过后，在 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 原生 runner 上并行构建 `linux/amd64` 和 `linux/arm64`，两个架构分别使用独立的 BuildKit 缓存。两边成功后才合并镜像清单并发布标签，Docker 拉取时会自动选择匹配的平台。
 
 程序使用 musl 编译，运行镜像基于 Alpine 3.23，只从构建阶段复制可执行文件。首次发布后请检查 GitHub Packages 中的包可见性。私有包需要先登录 GHCR，并具有读取该包的权限。
 
@@ -54,13 +54,13 @@ docker compose logs -f ct-yun
 
 后台进程收到 `SIGTERM` 或 `SIGINT` 后会唤醒等待中的任务，停止轮询和重连，关闭保活连接。已开始提交的兑换会继续处理并保存结果。工作线程退出后，日志会写入“后台服务已停止”。
 
-Compose 预留 3 分钟用于收尾，涵盖 AI 请求的 150 秒超时。空闲时会立即退出。直接使用 Docker 时可执行 `docker stop --timeout 180 <容器名>`。强制终止可能留下待核对的订单。
+普通 HTTP 请求的总超时是 30 秒，AI 请求是 150 秒，均包含读取响应体的时间。Compose 预留 3 分钟用于收尾。空闲时会立即退出。直接使用 Docker 时可执行 `docker stop --timeout 180 <容器名>`。强制终止可能留下待核对的订单。
 
 ## 密码与重新登录
 
 - 仅在终端输入的密码不会被保存。此时可以凭已有会话自动重连，会话失效后请再次执行 `docker compose run --rm login`。
 - 需要自动续登时，可在 `config.yaml` 设置 `password`，或在 `.env` 设置 `CT_YUN_PASSWORD`。非空环境变量优先。环境变量对拥有 Docker 管理权限的人可见，配置文件中的密码也是明文。
-- 遇到图形验证、设备验证或登录被拒时，后台会提示交互登录。可在另一个终端运行 `docker compose run --rm login`，无需删除数据或先停止后台。后台会在下一轮重试时读取新会话。
+- 保活和积分独立启动并重试。已有保活会话可在普通会话需要人工登录时继续使用。遇到设备未绑定、登录被拒或图形验证（`30060`、`51010`、`51030`–`51032`、`51040`）时，后台会提示交互登录。临时网络故障和其他未识别的业务错误保留重试机会。可在另一个终端运行 `docker compose run --rm login`，无需删除数据或先停止后台。后台会在下一轮重试时读取新会话。
 - 交互登录失败时，终端会显示失败阶段、错误码和天翼返回的可用提示。程序会遮盖已知的账号、密码和验证码等字段，后台日志不记录服务端提示。遇到 `51010` 时请结合提示判断原因，避免连续重试。反馈问题时请勿发送密码、验证码或会话文件。
 - 修改配置或环境变量后，运行 `docker compose up -d --force-recreate ct-yun`。修改账号后应先核对兑换配置，再登录新账号。
 
@@ -70,11 +70,22 @@ Compose 预留 3 分钟用于收尾，涵盖 AI 请求的 150 秒超时。空闲
 | --- | --- |
 | 立即查询积分和任务 | `docker compose exec ct-yun ct-yun status` |
 | 查看云电脑 ID、商品 ID、类型和积分单价 | `docker compose exec ct-yun ct-yun catalog` |
-| 查看最近一次成功查询的结果和时间 | `./data/status.json` |
+| 只读检查后台、保活和兑换状态 | `docker compose exec ct-yun ct-yun health` |
+| 查看最近一次成功查询的结果和时间 | `./data/<账号摘要>/status.json` |
 | 查看重连、任务和兑换记录 | `./logs/ct-yun.log` |
 | 后台未启动时查询 | `docker compose run --rm ct-yun status` |
 
-`status` 和 `catalog` 不发起 AI 对话或兑换。余额只统计通用积分。任务列表优先显示“登录AI云电脑”“使用1小时”“与AI对话1次”，并保留接口返回的其他任务。使用时长的原始单位为秒。只有服务端状态为 `2` 才显示已完成，缺失的任务显示未返回。
+`status` 和 `catalog` 不发起 AI 对话或兑换。余额只统计通用积分。任务列表优先显示“登录AI云电脑”“使用1小时”“与AI对话1次”，并保留接口返回的其他任务。使用时长的原始单位为秒。只有服务端状态为 `2` 才显示已完成，缺失的任务显示未返回。进度缺失时 JSON 中的 `progress` 为 `null`，日志显示“时长未返回”，下次重新开始比较。真实的零秒仍会正常展示。
+
+**升级提示**　积分快照已移到账号目录。旧的 `./data/status.json` 无法可靠判断归属，会保留原样且不再更新。请将读取该文件的脚本改到新路径。账号摘要是配置中 `account` 的 SHA-256 十六进制值，后台启动后可从 `./data/runtime.json` 的 `account_id` 查看。
+
+### 本地健康检查
+
+`health` 仅读取本地记录并检查后台进程锁，不登录或请求天翼。输出中的 `running` 表示后台是否持有运行锁，`last_points_success` 是最近一次成功查询时间，`redeem_pending` 表示有无待确认订单。`runtime` 中的 `last_sync`、`sync_failures` 分别记录后台整轮同步成功时间及连续失败次数。`last_keepalive`、`keepalive_failures` 对应连接和心跳，正式会话约每分钟更新一次记录。`keepalive_mode` 可能为 `disabled`、`connecting`、`lightweight`、`timed` 或 `retrying`。
+
+运行中的账号有积分快照、最近一次成功同步距今不超过查询间隔加 3 分钟、无待确认订单，且已启用的保活在 3 分钟内成功过，才会报告健康。同步或保活连续失败 3 次也会报告异常。健康时退出码为 0，启动未完成、进程已停止、状态损坏或其他异常时返回非零。Compose 每分钟检查一次，启动宽限期为 2 分钟，连续 3 次检查失败标记为 `unhealthy`。Docker 的重启策略不会仅凭此标记重启容器。
+
+### 积分日志
 
 每条 `[积分查询]` 日志对应一次后台查询，时间为北京时间。例如两次查询都返回 74 秒时，会看到以下记录。
 
@@ -90,9 +101,10 @@ Compose 预留 3 分钟用于收尾，涵盖 AI 请求的 150 秒超时。空闲
 完整字段见 [config.example.yaml](config.example.yaml)。运行时使用北京时间，路径相对于 YAML 文件所在目录解析。
 
 - `keepalive.enabled` 控制连接。默认选第一台可连接且运行中的云电脑，指定 `desktop_id` 后只连接该设备。断线后重新获取路由，重试间隔从 5 秒逐步延长至 120 秒。不会主动开机。
-- `keepalive.usage_window` 默认是 `["04:00", "07:00"]`。时段内建立正式后台会话，每 5 秒发送心跳，时段外执行轻量保活。支持跨午夜，设为 `null` 可全天轻量保活。积分是否到账以任务接口为准。
+- `keepalive.usage_window` 默认是 `["04:00", "07:00"]`。时段内建立正式后台会话，每 5 秒发送心跳，时段外执行轻量保活。窗口截止时间在连接前确定，握手耗时计入窗口。支持跨午夜，设为 `null` 可全天轻量保活。积分是否到账以任务接口为准。
+- 保活、商品目录和兑换校验会在设备列表填满时扩大 `getCnt` 重新查询。服务端报告还有设备但列表不再增长时会报错。如果服务端限制返回条数且不提供总数，仍可能只看到部分设备。
 - `points_interval_minutes` 控制积分刷新间隔，默认为 5 分钟。
-- `ai.enabled` 默认开启。仅当“与AI对话1次”的状态为 0 或 1 时，向天翼 AI 发送 `ai.message`。默认内容为“你好”。每日最多尝试发送一次，发出后即使超时或积分延迟也不重复发送。
+- `ai.enabled` 默认开启。仅当“与AI对话1次”的状态为 0 或 1 时，向天翼 AI 发送 `ai.message`。默认内容为“你好”。未找到可用的文本或对话模型时等待下轮查询，不占用当天发送机会。每日最多尝试发送一次，发出后即使超时或积分延迟也不重复发送。
 - `data_dir` 和 `log_dir` 必须分开。Compose 分别挂载 `./data:/app/data` 和 `./logs:/app/logs`，配置文件只读挂载到 `/app/config.yaml`。如需换宿主机路径，修改 [compose.yaml](compose.yaml) 中共享的卷映射即可。若改容器内路径，记得同步修改 YAML。
 
 ## 自动兑换
@@ -103,6 +115,8 @@ Compose 预留 3 分钟用于收尾，涵盖 AI 请求的 150 秒超时。空闲
 - `interval_days: 1` 表示每天。设为其他正整数时，按上一次成功兑换日期计算间隔。
 - 非空的 `monthly_days` 优先于间隔设置。例如 `[1, 15, -1]` 表示每月 1 日、15 日和最后一天。
 - 下单前会再次核对云电脑、商品、单价、状态及有效期。发出请求前先把订单写入 `data/<账号摘要>/redeem.json`。如果结果不明确，重启后也会继续暂停兑换。
+- 首次运行允许没有兑换记录。已有文件缺少字段、日期矛盾或待确认订单结构异常时，自动兑换与人工确认都会停止并保留原文件。请先到官方渠道核实实际结果，再从可信备份恢复，切勿用空文件覆盖记录。
+- 跨午夜才收到成功响应时按较晚日期计算下一次兑换。人工确认当天也不会再次下单，确认成功时从确认日期计算间隔，确认失败时保留上次成功日期。
 
 **在官方渠道核实订单后，仅执行与实际结果一致的一条命令。** 这两个命令只更新本地记录，不会退款、撤单或再次提交订单。
 
@@ -112,6 +126,8 @@ docker compose exec ct-yun ct-yun resolve-failed
 ```
 
 ## 存储与兼容性
+
+文件日志 `ct-yun.log` 达到约 10 MiB 时轮转，保留最近两份备份 `.1` 和 `.2`。Compose 使用 `json-file` 日志驱动，每个容器最多保留 3 个 10 MB 日志文件。升级后请重建容器使健康检查和日志设置生效。
 
 `data/device.json` 是设备标识。按账号分目录保存的 `native.json` 和 `clink.json` 含有敏感会话密钥，`ai.json` 和 `redeem.json` 用于防止重复操作。请限制目录权限，不要提交或公开这些文件。不要删除历史记录来重试兑换，也不要给同一账号配置多个独立数据目录同时运行。建议使用支持文件锁和原子重命名的本地文件系统。
 
@@ -128,6 +144,7 @@ docker compose exec ct-yun ct-yun resolve-failed
 | `src/automation.rs`、`src/automation/` | 后台调度、保活重连、积分任务和自动兑换 |
 | `src/model.rs`、`src/model/` | 认证、连接、配置、积分及兑换的数据模型和校验 |
 | `src/config.rs`、`src/store.rs` | YAML 加载、状态持久化、文件锁和日志 |
+| `src/health.rs` | 后台运行记录和本地健康检查 |
 | `tests/unit/` | 按照 `src/` 下的模块路径组织单元测试 |
 | `tests/integration/` | 在独立工作目录中测试命令行和配置路径 |
 
@@ -136,6 +153,7 @@ docker compose exec ct-yun ct-yun resolve-failed
 使用 Rust 1.94 或更新版本。所有命令均可通过 `--config /path/to/config.yaml` 指定配置文件。
 
 ```sh
+cargo fmt --all -- --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo run --locked -- login

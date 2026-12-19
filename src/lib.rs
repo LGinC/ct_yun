@@ -2,6 +2,7 @@ mod auth;
 mod automation;
 mod config;
 mod ctyun;
+mod health;
 mod model;
 mod shutdown;
 mod store;
@@ -20,6 +21,9 @@ fn now() -> DateTime<FixedOffset> {
 /// 使用指定的 YAML 配置执行命令。默认的 run 命令会持续运行。
 pub fn execute(command: &str, config_path: &Path) -> Result<()> {
     let cfg = config::load(config_path)?;
+    if command == "health" {
+        return health::check(&cfg);
+    }
     store::prepare(&cfg)?;
     match command {
         "check" => {

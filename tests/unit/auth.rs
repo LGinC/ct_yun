@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn only_recognized_login_failures_require_manual_verification() {
+    for code in [30060, 51010, 51030, 51031, 51032, 51040] {
+        assert!(needs_login(code));
+    }
+    for code in [40010, 50000, 50300] {
+        assert!(!needs_login(code));
+    }
+}
+
+#[test]
 fn stale_error_cannot_delete_new_login_or_other_profile() -> Result<()> {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
@@ -12,6 +22,8 @@ fn stale_error_cannot_delete_new_login_or_other_profile() -> Result<()> {
     save(&profile_path(&cfg, NATIVE), &profile)?;
     save(&profile_path(&cfg, CLINK), &profile)?;
     let old = session(&cfg, NATIVE)?;
+    invalidate(&cfg, &old, &anyhow::Error::new(api::ApiError(50300)))?;
+    assert_eq!(session(&cfg, NATIVE)?.profile()?.secret_key, "old");
     profile["secretKey"] = json!("new");
     save(&profile_path(&cfg, NATIVE), &profile)?;
     let expired = anyhow::Error::new(api::ApiError(40010));

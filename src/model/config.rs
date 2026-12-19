@@ -134,9 +134,11 @@ impl Keepalive {
         let boundary = if formal { end } else { start };
         let left = (boundary.num_seconds_from_midnight() + 86400 - now.num_seconds_from_midnight())
             % 86400;
+        let left = Duration::from_secs(u64::from(left))
+            .saturating_sub(Duration::from_nanos(u64::from(now.nanosecond())));
         Ok((
             formal,
-            Duration::from_secs(u64::from(left.min(if formal { 4800 } else { 60 }))),
+            left.min(Duration::from_secs(if formal { 4800 } else { 60 })),
         ))
     }
 }

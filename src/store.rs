@@ -4,7 +4,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{BufReader, ErrorKind, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -22,8 +22,11 @@ pub fn prepare(cfg: &Config) -> Result<()> {
 }
 
 pub fn account_dir(cfg: &Config) -> PathBuf {
-    cfg.data_dir
-        .join(hex::encode(Sha256::digest(cfg.account.as_bytes())))
+    cfg.data_dir.join(account_id(cfg))
+}
+
+pub fn account_id(cfg: &Config) -> String {
+    hex::encode(Sha256::digest(cfg.account.as_bytes()))
 }
 
 pub fn lock(path: &Path) -> Result<File> {
@@ -40,9 +43,10 @@ pub fn lock(path: &Path) -> Result<File> {
 
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match File::open(path) {
-        Ok(file) => Ok(Some(serde_json::from_reader(file).map_err(|_| {
-            anyhow::anyhow!("状态文件 {} 损坏，已停止相关操作", path.display())
-        })?)),
+        Ok(file) => Ok(Some(
+            serde_json::from_reader(BufReader::new(file))
+                .map_err(|_| anyhow::anyhow!("状态文件 {} 损坏，已停止相关操作", path.display()))?,
+        )),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err.into()),
     }
@@ -76,14 +80,29 @@ pub fn save(path: &Path, value: &impl Serialize) -> Result<()> {
 pub fn log(cfg: &Config, message: impl std::fmt::Display) {
     let line = format!("{} {message}", now().format("%F %T"));
     eprintln!("{line}");
-    if let Err(e) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(cfg.log_dir.join("ct-yun.log"))
-        .and_then(|mut f| writeln!(f, "{line}"))
-    {
+    if let Err(e) = append_log(&cfg.log_dir, &line, 10 * 1024 * 1024) {
         eprintln!("写日志失败 {e}");
     }
+}
+
+fn append_log(dir: &Path, line: &str, limit: u64) -> Result<()> {
+    let guard = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(dir.join("ct-yun.log.lock"))?;
+    guard.lock()?;
+    let path = dir.join("ct-yun.log");
+    if path.try_exists()? && path.metadata()?.len() + line.len() as u64 + 1 > limit {
+        let previous = dir.join("ct-yun.log.1");
+        if previous.try_exists()? {
+            fs::rename(&previous, dir.join("ct-yun.log.2"))?;
+        }
+        fs::rename(&path, previous)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")?;
+    Ok(())
 }
 
 #[cfg(test)]

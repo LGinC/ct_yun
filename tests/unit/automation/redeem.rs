@@ -54,3 +54,81 @@ fn uncertain_order_remains_blocked_after_restart() {
     assert!(!due(&plan(), &persisted, day.succ_opt().unwrap()));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn history_rejects_incomplete_and_inconsistent_records_without_overwriting() -> Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../../config.example.yaml"))?;
+    cfg.account = "test-account".into();
+    cfg.data_dir = root.join("data");
+    cfg.log_dir = root.join("logs");
+    crate::store::prepare(&cfg)?;
+    let path = account_dir(&cfg).join("redeem.json");
+    assert!(history(&cfg)?.is_none());
+
+    for invalid in [
+        json!({}),
+        json!({"last_attempt":"2026-12-19","last_success":null}),
+        json!({"last_attempt":"2026-12-19","last_success":null,"pending":null,"order":{}}),
+        json!({"last_attempt":null,"last_success":null,"pending":null}),
+        json!({"last_attempt":null,"last_success":"2026-12-19","pending":null}),
+        json!({"last_attempt":"2026-12-19","last_success":"2026-12-20","pending":null}),
+        json!({"last_attempt":"2026-12-19","last_success":null,"pending":{}}),
+        json!({"last_attempt":"2026-12-19","last_success":null,"pending":42}),
+        json!({"last_attempt":null,"last_success":null,"pending":order(&plan(), 90)}),
+        json!({"last_attempt":"2026-12-19","last_success":"2026-12-19","pending":order(&plan(), 90)}),
+    ] {
+        let original = serde_json::to_vec(&invalid)?;
+        std::fs::write(&path, &original)?;
+        assert!(history(&cfg).is_err(), "accepted {invalid}");
+        assert!(resolve(&cfg, true).is_err(), "resolved {invalid}");
+        assert_eq!(std::fs::read(&path)?, original);
+    }
+
+    let original =
+        json!({"last_attempt":"2026-12-19","last_success":null,"pending":order(&plan(), 90)});
+    std::fs::write(&path, serde_json::to_vec(&original)?)?;
+    assert!(history(&cfg)?.unwrap().pending.is_some());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn cross_day_submission_and_confirmation_conservatively_block_retries() -> Result<()> {
+    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let attempt = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let completed = attempt.succ_opt().unwrap();
+    submit(
+        &path,
+        History::default(),
+        attempt,
+        order(&plan(), 90),
+        |_| Ok(completed),
+    )?;
+    let saved: History = load(&path)?.unwrap();
+    assert_eq!(saved.last_attempt, Some(completed));
+    assert_eq!(saved.last_success, Some(completed));
+    assert!(!due(&plan(), &saved, completed));
+    std::fs::remove_file(path)?;
+
+    for success in [false, true] {
+        let mut saved = History {
+            last_attempt: Some(attempt),
+            last_success: attempt.pred_opt(),
+            pending: Some(order(&plan(), 90)),
+        };
+        confirm(&mut saved, success, completed)?;
+        assert_eq!(saved.last_attempt, Some(completed));
+        assert_eq!(
+            saved.last_success,
+            if success {
+                Some(completed)
+            } else {
+                attempt.pred_opt()
+            }
+        );
+        assert!(saved.pending.is_none());
+        assert!(!due(&plan(), &saved, completed));
+    }
+    Ok(())
+}

@@ -12,11 +12,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
-    io::Read,
-    sync::atomic::{AtomicI64, Ordering},
+    io::{BufReader, Read},
+    sync::{
+        OnceLock,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 use uuid::Uuid;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+static HTTP: OnceLock<Client> = OnceLock::new();
 
 #[derive(Debug)]
 pub struct ApiError(pub i64);
@@ -91,7 +97,7 @@ fn server_message(envelope: &Value, secrets: &[&str]) -> Option<String> {
 }
 
 fn decode_response(res: impl Read, redact: Option<&[&str]>) -> Result<Value> {
-    let mut envelope: Value = serde_json::from_reader(res.take(8 * 1024 * 1024))
+    let mut envelope: Value = serde_json::from_reader(BufReader::new(res.take(8 * 1024 * 1024)))
         .map_err(|_| anyhow::anyhow!("天翼接口未返回有效 JSON"))?;
     let code = number(&envelope["code"]).context("天翼响应缺少 code")?;
     if code != 0 {
@@ -120,7 +126,7 @@ pub fn data_with_message(request: RequestBuilder, redact: Option<&[&str]>) -> Re
 }
 
 pub struct Api {
-    http: Client,
+    http: &'static Client,
     pub identity: Identity,
     pub device: String,
     pub profile: Option<Profile>,
@@ -128,11 +134,16 @@ pub struct Api {
 
 impl Api {
     pub fn new(identity: Identity, device: String) -> Result<Self> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .build()?;
+        let http = if let Some(http) = HTTP.get() {
+            http
+        } else {
+            let http = Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .redirect(Policy::none())
+                .retry(reqwest::retry::never())
+                .build()?;
+            HTTP.get_or_init(|| http)
+        };
         Ok(Self {
             http,
             identity,
@@ -161,6 +172,7 @@ impl Api {
         let mut req = self
             .http
             .request(method, format!("{origin}{path}"))
+            .timeout(REQUEST_TIMEOUT)
             .header("CTG-DEVICECODE", &self.device)
             .header("CTG-DEVICETYPE", id.kind)
             .header("CTG-VERSION", id.version);

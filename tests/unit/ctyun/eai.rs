@@ -43,13 +43,41 @@ fn signing_sorts_query_and_changes_with_body() {
 fn models_prefer_available_chat_and_sse_requires_event() {
     let models = vec![
         json!({"keyModel":"offline","status":"offline","type":"text"}),
+        json!({"keyModel":"image","status":"available","type":"image"}),
         json!({"keyModel":"good","status":"avaiable","type":"chat"}),
     ];
     assert_eq!(choose_model(&models), Some("good"));
+    assert_eq!(choose_model(&models[..2]), None);
+    assert_eq!(
+        choose_model(&[json!({"keyModel":" ","status":"available","type":"text"})]),
+        None
+    );
+    assert_eq!(
+        choose_model(&[json!({"keyModel":"live","status":"AVAILABLE","type":"TEXT"})]),
+        Some("live")
+    );
     assert!(validate_sse(b"data: [DONE]\n").is_err());
     assert!(validate_sse(b"data: null\n").is_err());
     assert!(validate_sse(b"data: {\"status\":\"finish\"}\n\ndata: [DONE]\n").is_ok());
     assert!(validate_sse(b"data: {\"error\":{}}\n").is_err());
+}
+
+#[test]
+fn each_eai_request_has_a_total_timeout() -> Result<()> {
+    let client = Client::builder().no_proxy().build()?;
+    let gateway = base_headers(client.get("https://example.com"), "test").build()?;
+    assert_eq!(gateway.timeout(), Some(&REQUEST_TIMEOUT));
+    let signed = signed(
+        client.get("https://example.com"),
+        "test",
+        "key",
+        "",
+        &[],
+        &[],
+    )?
+    .build()?;
+    assert_eq!(signed.timeout(), Some(&REQUEST_TIMEOUT));
+    Ok(())
 }
 
 #[test]

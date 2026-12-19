@@ -18,6 +18,10 @@ fn overnight_window_switches_at_boundary() {
         desktop_id: 0,
         usage_window: Some(["23:00".into(), "01:00".into()]),
     };
+    assert_eq!(
+        k.cycle("00:59:59.750".parse().unwrap()).unwrap(),
+        (true, Duration::from_millis(250))
+    );
     for (clock, formal, seconds) in [
         ("22:59:59", false, 1),
         ("23:00:00", true, 4800),

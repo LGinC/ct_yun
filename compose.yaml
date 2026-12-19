@@ -3,6 +3,11 @@ x-service: &service
   user: "${CT_YUN_UID:-1000}:${CT_YUN_GID:-1000}"
   environment:
     CT_YUN_PASSWORD: ${CT_YUN_PASSWORD:-}
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
   volumes:
     - type: bind
       source: ./config.yaml
@@ -19,6 +24,12 @@ services:
     restart: unless-stopped
     init: true
     stop_grace_period: 3m
+    healthcheck:
+      test: ["CMD", "ct-yun", "health"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 2m
   login:
     <<: *service
     profiles: [setup]

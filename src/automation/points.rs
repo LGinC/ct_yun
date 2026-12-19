@@ -21,14 +21,14 @@ fn parse_tasks(data: &Value) -> Result<Vec<Task>> {
         .map(|name| Task {
             name: name.to_owned(),
             status: None,
-            progress: 0,
+            progress: None,
         })
         .into_iter()
         .collect::<Vec<_>>();
     for task in data.as_array().context("积分任务列表格式错误")? {
         let name = required(task, "taskDefName")?;
         let status = number(&task["status"]);
-        let progress = number(&task["currentProgress"]).unwrap_or(0);
+        let progress = number(&task["currentProgress"]);
         let item = Task {
             name: name.into(),
             status,
@@ -55,6 +55,7 @@ fn total(data: &Value) -> Result<u64> {
 }
 
 pub fn refresh(api: &Api, cfg: &Config) -> Result<Snapshot> {
+    let day = now().date_naive();
     let tasks = parse_tasks(&data(api.request(
         Method::GET,
         "/selforder/api/marketing/userPoints/getTaskList",
@@ -68,12 +69,16 @@ pub fn refresh(api: &Api, cfg: &Config) -> Result<Snapshot> {
         points,
         tasks,
     };
-    save(&cfg.data_dir.join("status.json"), &snapshot)?;
+    ensure!(
+        snapshot.updated_at.date_naive() == day,
+        "跨日，稍后重新查询积分任务"
+    );
+    save(&account_dir(cfg).join("status.json"), &snapshot)?;
     Ok(snapshot)
 }
 
 fn should_chat(today: NaiveDate, last: Option<NaiveDate>, tasks: &[Task]) -> bool {
-    !last.is_some_and(|day| day >= today)
+    last.is_none_or(|day| day < today)
         && tasks
             .iter()
             .any(|t| t.name == TASKS[2] && matches!(t.status, Some(0 | 1)))
@@ -127,6 +132,10 @@ pub(super) fn tick(
         }
     }
     if !shutdown::requested() && cfg.redeem.enabled {
+        ensure!(
+            snapshot.updated_at.date_naive() == now().date_naive(),
+            "跨日，稍后重新检查积分余额"
+        );
         ensure!(api.profile()?.bonded_device, "未绑定设备，无法兑换");
         redeem::run(api, cfg, snapshot.points)?;
     }

@@ -4,6 +4,7 @@ pub(super) mod redeem;
 
 use crate::{
     auth::with_session,
+    health::Monitor,
     model::{auth::NATIVE, config::Config},
     shutdown,
     store::{self, log},
@@ -14,6 +15,7 @@ use std::{thread, time::Duration};
 pub(super) fn run(cfg: &Config) -> Result<()> {
     let _lock = store::lock(&cfg.data_dir.join("run.lock"))?;
     shutdown::listen()?;
+    let monitor = Monitor::start(cfg)?;
     log(
         cfg,
         format_args!(
@@ -23,17 +25,16 @@ pub(super) fn run(cfg: &Config) -> Result<()> {
         ),
     );
     thread::scope(|scope| {
-        let mut started = false;
+        if cfg.keepalive.enabled {
+            scope.spawn(|| keepalive::run(cfg, &monitor));
+        }
         let mut previous_usage = None;
         while !shutdown::requested() {
             let result = with_session(cfg, NATIVE, |api| {
                 shutdown::check()?;
-                if cfg.keepalive.enabled && !started {
-                    scope.spawn(|| keepalive::run(cfg));
-                    started = true;
-                }
                 points::tick(api, cfg, &mut previous_usage)
             });
+            monitor.synced(result.is_ok());
             let mut wait = cfg.points_interval_minutes * 60;
             if let Err(err) = result {
                 log(cfg, format_args!("同步失败。{err}"));

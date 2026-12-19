@@ -6,13 +6,13 @@ use crate::{
         auth::{CLINK, Identity, NATIVE, Profile},
         config::Config,
     },
-    store::{account_dir, load, lock, save},
+    store::{account_dir, load, lock, log, save},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use reqwest::{Method, blocking::Response};
 use serde_json::json;
-use std::{fs, io::Read, path::PathBuf};
+use std::{fs, io::Read, path::PathBuf, sync::Mutex};
 
 const LOGIN_HINT: &str = "需要人工登录，请执行 docker compose run --rm login";
 
@@ -64,13 +64,18 @@ pub fn with_session<T>(
 ) -> Result<T> {
     let api = session(cfg, id)?;
     let result = action(&api);
-    if let Err(err) = &result {
-        invalidate(cfg, &api, err)?;
+    if let Err(err) = &result
+        && let Err(cleanup) = invalidate(cfg, &api, err)
+    {
+        log(cfg, format_args!("更新失效会话失败。{cleanup}"));
     }
     result
 }
 
 fn session(cfg: &Config, id: Identity) -> Result<Api> {
+    // 两个后台线程同时启动时在进程内排队，独立的交互登录仍通过文件锁互斥。
+    static SESSION: Mutex<()> = Mutex::new(());
+    let _guard = SESSION.lock().unwrap();
     let _lock = lock(&cfg.data_dir.join("auth.lock"))?;
     let mut api = Api::new(id, device(cfg)?)?;
     match load::<Option<Profile>>(&profile_path(cfg, id))? {
@@ -86,6 +91,10 @@ fn session(cfg: &Config, id: Identity) -> Result<Api> {
         }
     }
     Ok(api)
+}
+
+fn needs_login(code: i64) -> bool {
+    matches!(code, 30060 | 51010 | 51030..=51032 | 51040)
 }
 
 fn invalidate(cfg: &Config, api: &Api, err: &anyhow::Error) -> Result<()> {
@@ -129,7 +138,7 @@ fn authenticate(cfg: &Config, api: &mut Api, password: &str, interactive: bool) 
                 answer = Some(captcha_answer(cfg, res)?);
             }
             Err(err) => {
-                if api::code(&err).is_some() {
+                if api::code(&err).is_some_and(needs_login) {
                     if !path.try_exists()? {
                         save(&path, &None::<Profile>)?;
                     }

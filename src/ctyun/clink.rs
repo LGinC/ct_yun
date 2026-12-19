@@ -81,10 +81,9 @@ pub fn cycle(
     user_name: &str,
     device_code: &str,
     formal: bool,
-    duration: Duration,
-    online: impl FnOnce(),
+    until: Instant,
+    online: impl FnMut(),
 ) -> Result<()> {
-    ensure!(!duration.is_zero(), "Clink 连接周期不能为零");
     let info = Connection::parse(info, formal, device_code)?;
     let host = info
         .endpoint
@@ -92,24 +91,30 @@ pub fn cycle(
         .context("Clink 路由缺少主机名")?
         .trim_matches(['[', ']']);
     let port = info.endpoint.port_or_known_default().unwrap_or(443);
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let deadline = until.min(Instant::now() + HANDSHAKE_TIMEOUT);
     let mut tcp = None;
     for address in (host, port)
         .to_socket_addrs()
         .context("Clink 路由解析失败")?
     {
         shutdown::check()?;
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             break;
-        };
+        }
         if let Ok(stream) = TcpStream::connect_timeout(&address, remaining) {
             tcp = Some(stream);
             break;
         }
     }
+    if Instant::now() >= until {
+        return Ok(());
+    }
     let tcp = tcp.context("Clink 连接失败")?;
-    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    tcp.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ensure!(!remaining.is_zero(), "Clink 连接超时");
+    tcp.set_read_timeout(Some(remaining))?;
+    tcp.set_write_timeout(Some(remaining))?;
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     #[allow(
         deprecated,
@@ -140,8 +145,11 @@ pub fn cycle(
     let options = WebSocketConfig::default()
         .max_message_size(Some(16 << 20))
         .max_frame_size(Some(16 << 20));
-    let (mut socket, _) = tungstenite::client::client_with_config(request, stream, Some(options))
-        .map_err(|_| anyhow!("Clink TLS 或 WebSocket 握手失败"))?;
+    let handshake = tungstenite::client::client_with_config(request, stream, Some(options));
+    if Instant::now() >= until {
+        return Ok(());
+    }
+    let (mut socket, _) = handshake.map_err(|_| anyhow!("Clink TLS 或 WebSocket 握手失败"))?;
     socket
         .get_mut()
         .sock
@@ -151,7 +159,7 @@ pub fn cycle(
         &info,
         (user_id, user_name, device_code),
         formal,
-        duration,
+        until,
         online,
     )
 }
@@ -161,35 +169,43 @@ fn run<S: Read + Write>(
     info: &Connection<'_>,
     user: (i64, &str, &str),
     formal: bool,
-    duration: Duration,
-    online: impl FnOnce(),
+    until: Instant,
+    mut online: impl FnMut(),
 ) -> Result<()> {
+    if Instant::now() >= until || shutdown::requested() {
+        return Ok(());
+    }
     let (user_id, user_name, device_code) = user;
     socket.send(Message::Text(info.handshake().to_string().into()))?;
-    shutdown::wait(Duration::from_millis(500));
-    if shutdown::requested() {
+    shutdown::wait(Duration::from_millis(500).min(until.saturating_duration_since(Instant::now())));
+    if shutdown::requested() || Instant::now() >= until {
         let _ = socket.close(None);
         return Ok(());
     }
     socket.send(Message::Binary(STANDARD.decode(INITIAL)?.into()))?;
     let start = Instant::now();
     let mut login_sent = false;
-    let mut accepted = false;
-    let mut reported = Some(online);
+    let mut reported = None;
     let mut next_heartbeat = start + HEARTBEAT;
     while !shutdown::requested() {
         let now = Instant::now();
-        if now.duration_since(start) >= duration {
-            ensure!(reported.is_none(), "Clink 会话未通过验证");
+        if now >= until {
             break;
         }
         ensure!(
-            reported.is_none() || now.duration_since(start) < HANDSHAKE_TIMEOUT,
+            reported.is_some() || now.duration_since(start) < HANDSHAKE_TIMEOUT,
             "Clink 协议握手超时"
         );
-        if formal && accepted && now >= next_heartbeat {
+        if formal
+            && let Some(last) = reported
+            && now >= next_heartbeat
+        {
             socket.send(Message::Binary(frame(7, &[], false)?.into()))?;
             next_heartbeat = Instant::now() + HEARTBEAT;
+            if now.duration_since(last) >= Duration::from_secs(60) {
+                online();
+                reported = Some(now);
+            }
         }
         let data = match socket.read() {
             Ok(Message::Binary(data)) => data,
@@ -202,10 +218,14 @@ fn run<S: Read + Write>(
             }
             Err(_) => bail!("Clink 读取连接失败"),
         };
+        if Instant::now() >= until || shutdown::requested() {
+            break;
+        }
         if data.starts_with(b"REDQ") {
             socket.send(Message::Binary(redq_response(&data, &mut OsRng)?.into()))?;
-            if !formal && let Some(callback) = reported.take() {
-                callback();
+            if !formal && reported.is_none() {
+                online();
+                reported = Some(Instant::now());
             }
             continue;
         }
@@ -230,8 +250,9 @@ fn run<S: Read + Write>(
                             login(info.desktop_id, info.token, device_code, info.account)?.into(),
                         ))?;
                         login_sent = true;
-                    } else if !formal && let Some(callback) = reported.take() {
-                        callback();
+                    } else if !formal && reported.is_none() {
+                        online();
+                        reported = Some(Instant::now());
                     }
                 }
                 136 if formal => {
@@ -239,15 +260,13 @@ fn run<S: Read + Write>(
                     ensure!(payload.len() >= 4, "Clink 登录响应过短");
                     let result = u32::from_le_bytes(payload[..4].try_into()?);
                     ensure!(result == 0, "Clink 正式登录失败，错误码 {result}");
-                    if !accepted {
+                    if reported.is_none() {
                         for kind in [113, 104, 116] {
                             socket.send(Message::Binary(frame(kind, &[], false)?.into()))?;
                         }
-                        accepted = true;
                         next_heartbeat = Instant::now() + HEARTBEAT;
-                        if let Some(callback) = reported.take() {
-                            callback();
-                        }
+                        online();
+                        reported = Some(Instant::now());
                     }
                 }
                 _ => {}

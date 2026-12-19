@@ -1,20 +1,20 @@
 use chrono::{DateTime, FixedOffset, NaiveDate};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const TASKS: [&str; 3] = ["登录AI云电脑", "使用1小时", "与AI对话1次"];
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Snapshot {
     pub(crate) updated_at: DateTime<FixedOffset>,
     pub(crate) points: u64,
     pub(crate) tasks: Vec<Task>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Task {
     pub(crate) name: String,
     pub(crate) status: Option<i64>,
-    pub(crate) progress: i64,
+    pub(crate) progress: Option<i64>,
 }
 
 fn duration(seconds: i64) -> String {
@@ -29,7 +29,8 @@ impl Snapshot {
     pub(crate) fn usage(&self) -> Option<(NaiveDate, i64)> {
         let task = self.tasks.iter().find(|t| t.name == TASKS[1])?;
         task.status?;
-        (task.progress >= 0).then(|| (self.updated_at.date_naive(), task.progress))
+        let seconds = task.progress.filter(|value| *value >= 0)?;
+        Some((self.updated_at.date_naive(), seconds))
     }
 
     fn usage_state(&self, previous: Option<(NaiveDate, i64)>) -> String {
@@ -58,9 +59,12 @@ impl Snapshot {
             let state = match t.status {
                 Some(2) => "已完成".into(),
                 None => "未返回".into(),
+                _ if t.name == TASKS[1] && t.progress.is_none() => "时长未返回".into(),
                 _ if t.name == TASKS[1] => self.usage_state(previous_usage),
-                _ if t.progress > 0 => format!("进行中 {}", t.progress),
-                _ => "待完成".into(),
+                _ => match t.progress {
+                    Some(n) if n > 0 => format!("进行中 {n}"),
+                    _ => "待完成".into(),
+                },
             };
             line.push_str(&format!(" | {} {state}", t.name));
         }
