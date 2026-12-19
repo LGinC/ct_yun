@@ -110,7 +110,7 @@ fn authenticate(cfg: &Config, api: &mut Api, password: &str, interactive: bool) 
     let path = profile_path(cfg, api.identity);
     let mut answer = None;
     loop {
-        match sign_in(api, &cfg.account, password, answer.as_ref()) {
+        match sign_in(api, &cfg.account, password, answer.as_ref(), interactive) {
             Ok(profile) => {
                 api.profile = Some(profile);
                 break;
@@ -130,8 +130,12 @@ fn authenticate(cfg: &Config, api: &mut Api, password: &str, interactive: bool) 
             }
             Err(err) => {
                 if api::code(&err).is_some() {
-                    save(&path, &None::<Profile>)?;
-                    bail!("{err}，{LOGIN_HINT}");
+                    if !path.try_exists()? {
+                        save(&path, &None::<Profile>)?;
+                    }
+                    if !interactive {
+                        bail!("{err:#}，{LOGIN_HINT}");
+                    }
                 }
                 return Err(err);
             }
@@ -142,7 +146,7 @@ fn authenticate(cfg: &Config, api: &mut Api, password: &str, interactive: bool) 
             save(&path, &None::<Profile>)?;
             bail!(LOGIN_HINT);
         }
-        bind(cfg, api)?;
+        bind(cfg, api).context("设备绑定失败")?;
         api.profile.as_mut().unwrap().bonded_device = true;
     }
     save(&path, api.profile()?)
@@ -153,19 +157,20 @@ fn sign_in(
     account: &str,
     password: &str,
     captcha: Option<&(String, String)>,
+    interactive: bool,
 ) -> Result<Profile> {
-    let challenge = data(
+    let challenge = api::data_with_message(
         api.request(Method::POST, "/api/auth/client/genChallengeData")
             .json(&json!({})),
-    )?;
+        interactive.then_some(&[account, password, &api.device]),
+    )
+    .context("获取登录挑战失败")?;
     let salt = required(&challenge, "challengeCode")?;
+    let challenge_id = required(&challenge, "challengeId")?;
     let double = sha(&format!("{}{salt}", sha(password)));
     let single = sha(&format!("{password}{salt}"));
     let mut form = api.identity.form(&api.device);
-    form.extend([
-        ("userAccount", account),
-        ("challengeId", required(&challenge, "challengeId")?),
-    ]);
+    form.extend([("userAccount", account), ("challengeId", challenge_id)]);
     if api.identity == CLINK {
         form.extend([
             ("password", single.as_str()),
@@ -174,14 +179,30 @@ fn sign_in(
     } else {
         form.push(("password", &double));
     }
+    let mut secrets = vec![
+        account,
+        password,
+        api.device.as_str(),
+        salt,
+        challenge_id,
+        double.as_str(),
+        single.as_str(),
+    ];
     if let Some((code, key)) = captcha {
         form.push(("captchaCode", code));
         form.push(("captchaCodeKey", key));
+        secrets.extend([key.as_str(), code.as_str()]);
     }
-    let value = data(
+    let value = api::data_with_message(
         api.request(Method::POST, "/api/auth/client/login")
             .form(&form),
-    )?;
+        interactive.then_some(&secrets),
+    )
+    .context(if captcha.is_some() {
+        "提交图形验证码后登录失败"
+    } else {
+        "账号登录失败"
+    })?;
     let mut p: Profile =
         serde_json::from_value(value).map_err(|_| anyhow::anyhow!("无法解析登录结果"))?;
     p.validate()?;

@@ -72,19 +72,51 @@ pub fn send(request: RequestBuilder) -> Result<Response> {
     Ok(res)
 }
 
-pub fn decode(res: Response) -> Result<Value> {
+fn server_message(envelope: &Value, secrets: &[&str]) -> Option<String> {
+    let message = ["msg", "message"]
+        .iter()
+        .filter_map(|key| envelope[key].as_str())
+        .map(str::trim)
+        .find(|text| !text.is_empty())?;
+    if message.len() > 1024 || message.chars().any(char::is_control) {
+        return None;
+    }
+    let mut text = message.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            text = text.replace(secret, "***");
+        }
+    }
+    Some(text)
+}
+
+fn decode_response(res: impl Read, redact: Option<&[&str]>) -> Result<Value> {
     let mut envelope: Value = serde_json::from_reader(res.take(8 * 1024 * 1024))
         .map_err(|_| anyhow::anyhow!("天翼接口未返回有效 JSON"))?;
     let code = number(&envelope["code"]).context("天翼响应缺少 code")?;
     if code != 0 {
+        // 仅交互登录允许显示脱敏后的提示，后台日志和其他接口只保留错误码。
+        if let Some(secrets) = redact
+            && let Some(message) = server_message(&envelope, secrets)
+        {
+            return Err(ApiError(code)).context(format!("天翼提示「{message}」"));
+        }
         bail!(ApiError(code));
     }
     Ok(envelope["data"].take())
 }
 
+pub fn decode(res: Response) -> Result<Value> {
+    decode_response(res, None)
+}
+
 pub fn data(request: RequestBuilder) -> Result<Value> {
+    data_with_message(request, None)
+}
+
+pub fn data_with_message(request: RequestBuilder, redact: Option<&[&str]>) -> Result<Value> {
     crate::shutdown::check()?;
-    decode(send(request)?)
+    decode_response(send(request)?, redact)
 }
 
 pub struct Api {
