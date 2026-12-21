@@ -75,15 +75,17 @@ impl<'a> Monitor<'a> {
         }
     }
 
-    pub fn synced(&self, success: bool) {
+    pub fn synced(&self, success: bool) -> DateTime<FixedOffset> {
+        let time = now();
         self.update(|state| {
             if success {
-                state.last_sync = Some(now());
+                state.last_sync = Some(time);
                 state.sync_failures = 0;
             } else {
                 state.sync_failures = state.sync_failures.saturating_add(1);
             }
         });
+        time
     }
 
     // 可选任务的结果随本轮 synced 一起写盘，相同故障只在首次出现时告警。
@@ -140,15 +142,25 @@ impl Runtime {
         time: DateTime<FixedOffset>,
         last_points: Option<DateTime<FixedOffset>>,
     ) -> bool {
-        let recent = |last: Option<DateTime<FixedOffset>>, minutes| {
-            last.is_some_and(|t| t <= time && time - t <= Duration::minutes(minutes))
+        let Some(sync) = self.last_sync else {
+            return false;
         };
-        let limit = cfg.points_interval_minutes as i64 + 3;
+        let recent = |last: DateTime<FixedOffset>, delay| {
+            last <= time && time - last <= Duration::from_std(delay).unwrap() + Duration::minutes(3)
+        };
+        let interval = cfg.points_delay(sync.time());
         self.sync_failures < 3
-            && recent(self.last_sync, limit)
-            && recent(last_points, limit)
+            && recent(sync, interval)
+            && last_points.is_some_and(|t| recent(t, interval))
             && (!cfg.keepalive.enabled
-                || (self.keepalive_failures < 3 && recent(self.last_keepalive, 3)))
+                || (self.keepalive_failures < 3
+                    && self.last_keepalive.is_some_and(|last| {
+                        let delay = match cfg.cycle(last.time()) {
+                            (false, interval) if self.keepalive_mode != "timed" => interval,
+                            _ => std::time::Duration::ZERO,
+                        };
+                        recent(last, delay)
+                    })))
     }
 }
 

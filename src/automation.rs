@@ -13,13 +13,12 @@ use anyhow::Result;
 use std::{thread, time::Duration};
 
 fn finish_sync(cfg: &Config, monitor: &Monitor<'_>, result: Result<()>) -> Duration {
-    monitor.synced(result.is_ok());
-    let interval = Duration::from_secs(cfg.points_interval_minutes * 60);
+    let synced_at = monitor.synced(result.is_ok());
     if let Err(err) = result {
         log(cfg, format_args!("同步失败。{err}"));
-        return interval.min(Duration::from_secs(60));
+        return Duration::from_secs(60);
     }
-    interval
+    cfg.points_delay(synced_at.time())
 }
 
 pub(super) fn run(cfg: &Config) -> Result<()> {
@@ -29,9 +28,10 @@ pub(super) fn run(cfg: &Config) -> Result<()> {
     log(
         cfg,
         format_args!(
-            "后台服务启动 | 北京时间 | 积分查询间隔 {} 分钟 | {}",
+            "后台服务启动 | 北京时间 | 积分查询间隔 非夜间 {} 分钟，夜间 {} 分钟 | {}",
             cfg.points_interval_minutes,
-            cfg.keepalive.plan_at(crate::now().time())?
+            cfg.night.points_interval_minutes,
+            cfg.keepalive.plan_at(crate::now().time())
         ),
     );
     thread::scope(|scope| {

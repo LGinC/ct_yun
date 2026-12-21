@@ -3,10 +3,52 @@ use crate::store::{lock, prepare};
 use std::fs;
 
 #[test]
+fn health_uses_the_scheduled_deadline_plus_three_minutes() -> Result<()> {
+    let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
+    for (clock, minutes) in [
+        ("12:00", 20),
+        ("00:00", 31),
+        ("22:55", 31),
+        ("07:40", 25),
+        ("03:58", 5),
+    ] {
+        let last = DateTime::parse_from_rfc3339(&format!("2026-01-01T{clock}:00+08:00"))?;
+        let state = Runtime {
+            keepalive_mode: "lightweight".into(),
+            last_keepalive: Some(last),
+            last_sync: Some(last),
+            ..Runtime::default()
+        };
+        let deadline = last + Duration::minutes(minutes);
+        assert!(state.fresh(&cfg, deadline, Some(last)), "{clock}");
+        assert!(
+            !state.fresh(&cfg, deadline + Duration::seconds(1), Some(last)),
+            "{clock}"
+        );
+    }
+    cfg.keepalive.enabled = false;
+    for (clock, minutes) in [("12:00", 123), ("23:30", 243), ("05:00", 185)] {
+        let last = DateTime::parse_from_rfc3339(&format!("2026-01-01T{clock}:00+08:00"))?;
+        let state = Runtime {
+            last_sync: Some(last),
+            ..Runtime::default()
+        };
+        let deadline = last + Duration::minutes(minutes);
+        assert!(state.fresh(&cfg, deadline, Some(last)), "{clock}");
+        assert!(
+            !state.fresh(&cfg, deadline + Duration::seconds(1), Some(deadline)),
+            "{clock}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn snapshot_must_be_recent_even_when_the_worker_just_synced() -> Result<()> {
     let mut cfg: Config = serde_yaml_ng::from_str(include_str!("../../config.example.yaml"))?;
     cfg.keepalive.enabled = false;
     cfg.points_interval_minutes = 11;
+    cfg.night.points_interval_minutes = 11;
     let time = now();
     let state = Runtime {
         last_sync: Some(time),

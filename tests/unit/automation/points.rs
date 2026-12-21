@@ -12,6 +12,7 @@ fn paused_tasks_do_not_speed_up_polling_or_repeat_warnings() -> Result<()> {
     cfg.log_dir = root.join("logs");
     cfg.keepalive.enabled = false;
     cfg.points_interval_minutes = 11;
+    cfg.night.points_interval_minutes = 11;
     cfg.redeem.enabled = true;
     cfg.redeem.desktop_id = 13;
     cfg.redeem.product_id = 101;

@@ -105,6 +105,47 @@ fn check_reports_an_unusable_account_directory() {
     assert_eq!(fs::read(&accounts[0]).unwrap(), b"unchanged");
 }
 
+#[test]
+fn check_validates_day_and_night_intervals() {
+    let temp = TestDir::new();
+    let config = include_str!("../../config.example.yaml").replace("替换为天翼账号", "test-user");
+    let check = |original: &str, replacement: &str, expected| {
+        assert!(config.contains(original), "missing {original}");
+        fs::write(
+            temp.path().join("config.yaml"),
+            config.replace(original, replacement),
+        )
+        .unwrap();
+        let output = command(temp.path()).arg("check").output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            expected,
+            "{original} -> {replacement}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for (field, default, maximum) in [
+        ("light_interval_minutes", 17, 55),
+        ("light_interval_minutes", 28, 55),
+        ("points_interval_minutes", 120, 1440),
+        ("points_interval_minutes", 240, 1440),
+    ] {
+        let original = format!("{field}: {default}");
+        for (value, expected) in [(1, true), (maximum, true), (0, false), (maximum + 1, false)] {
+            check(&original, &format!("{field}: {value}"), expected);
+        }
+    }
+    for (window, expected) in [
+        (r#"["08:02", "23:01"]"#, true),
+        (r#"["23:01", "23:01"]"#, false),
+        (r#"["24:00", "08:02"]"#, false),
+        (r#"["23:01", "08:60"]"#, false),
+        (r#"["invalid", "08:02"]"#, false),
+    ] {
+        check(r#"["23:01", "08:02"]"#, window, expected);
+    }
+}
+
 #[cfg(unix)]
 struct ChildGuard(std::process::Child);
 

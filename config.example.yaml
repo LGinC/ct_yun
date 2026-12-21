@@ -8,8 +8,14 @@ keepalive:
   enabled: true
   desktop_id: 0                  # 0 选择第一台可连接且运行中的云电脑
   usage_window: ["04:00", "07:00"]  # 北京时间，设为 null 则全天只做轻量保活
+  light_interval_minutes: 17    # 非夜间轻量保活间隔，范围 1～55 分钟
 
-points_interval_minutes: 5
+points_interval_minutes: 120    # 非夜间积分查询间隔，范围 1～1440 分钟
+night:
+  window: ["23:01", "08:02"]  # 北京时间，开始时间包含在夜间，结束时间不包含
+  light_interval_minutes: 28   # 夜间轻量保活间隔，范围 1～55 分钟
+  points_interval_minutes: 240 # 夜间积分查询间隔，范围 1～1440 分钟
+
 ai:
   enabled: true
   message: "你好"

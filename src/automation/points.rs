@@ -140,7 +140,7 @@ pub(super) fn tick(
         format_args!(
             "[积分查询] {} | {}",
             snapshot.summary(*previous_usage),
-            cfg.keepalive.plan_at(snapshot.updated_at.time())?
+            cfg.keepalive.plan_at(snapshot.updated_at.time())
         ),
     );
     *previous_usage = snapshot.usage();

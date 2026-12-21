@@ -15,10 +15,16 @@ fn maintain(cfg: &Config, api: &Api, monitor: &Monitor<'_>) -> Result<()> {
     let mut mode = None;
     while !shutdown::requested() {
         let start = Instant::now();
-        let (formal, duration) = cfg.keepalive.cycle(now().time())?;
+        let (formal, interval) = cfg.cycle(now().time());
         if mode.is_some_and(|last| last != formal) {
             return Ok(());
         }
+        let duration = if formal {
+            interval
+        } else {
+            interval.min(Duration::from_secs(60))
+        };
+        let mut connected = false;
         clink::cycle(
             &route,
             profile.user_id,
@@ -27,6 +33,7 @@ fn maintain(cfg: &Config, api: &Api, monitor: &Monitor<'_>) -> Result<()> {
             formal,
             start + duration,
             || {
+                connected = true;
                 monitor.connected(formal);
                 if mode.is_none() {
                     mode = Some(formal);
@@ -41,6 +48,9 @@ fn maintain(cfg: &Config, api: &Api, monitor: &Monitor<'_>) -> Result<()> {
                 }
             },
         )?;
+        if !formal && connected {
+            shutdown::wait(interval.saturating_sub(start.elapsed()));
+        }
     }
     Ok(())
 }
